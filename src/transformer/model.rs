@@ -1,0 +1,799 @@
+//! 完整 Transformer 模型
+
+use crate::tensor::{Dtype, Tensor};
+use crate::nn::{Embedding, Linear, LayerNorm, RMSNorm};
+use crate::transformer::encoder::{EncoderConfig, EncoderStack};
+use crate::transformer::decoder::{DecoderConfig, DecoderStack, DecoderOnlyStack};
+
+/// Transformer 模型配置
+#[derive(Debug, Clone)]
+pub struct TransformerConfig {
+    // 词汇表大小
+    pub vocab_size: usize,
+    // 最大序列长度
+    pub max_seq_len: usize,
+    // 嵌入维度
+    pub embed_dim: usize,
+    // 注意力头数
+    pub num_heads: usize,
+    // Encoder 层数
+    pub num_encoder_layers: usize,
+    // Decoder 层数
+    pub num_decoder_layers: usize,
+    // FFN 维度
+    pub ffn_dim: usize,
+    // Dropout 率
+    pub dropout: f32,
+    // 归一化 epsilon
+    pub norm_eps: f32,
+    // 是否使用 RMSNorm
+    pub use_rmsnorm: bool,
+    // 是否使用 SwiGLU
+    pub use_swigl: bool,
+    // 是否使用 RoPE
+    pub use_rope: bool,
+    // 是否使用 GQA（Grouped-Query Attention）
+    pub use_gqa: bool,
+    // GQA 的 KV 头数
+    pub kv_heads: usize,
+    // 模型类型
+    pub model_type: ModelType,
+}
+
+/// 模型类型
+#[derive(Debug, Clone, Copy)]
+pub enum ModelType {
+    /// 标准 Encoder-Decoder（Transformer 原始架构）
+    EncoderDecoder,
+    /// Decoder-Only（GPT 风格）
+    DecoderOnly,
+    /// Encoder-Only（BERT 风格）
+    EncoderOnly,
+}
+
+impl TransformerConfig {
+    /// 创建基础配置
+    pub fn new(vocab_size: usize, embed_dim: usize, num_heads: usize) -> Self {
+        Self {
+            vocab_size,
+            max_seq_len: 512,
+            embed_dim,
+            num_heads,
+            num_encoder_layers: 6,
+            num_decoder_layers: 6,
+            ffn_dim: 4 * embed_dim,
+            dropout: 0.0,
+            norm_eps: 1e-6,
+            use_rmsnorm: false,
+            use_swigl: false,
+            use_rope: false,
+            use_gqa: false,
+            kv_heads: num_heads,
+            model_type: ModelType::EncoderDecoder,
+        }
+    }
+
+    /// 创建 Decoder-Only 配置（GPT 风格）
+    pub fn decoder_only(vocab_size: usize, embed_dim: usize, num_heads: usize) -> Self {
+        let mut config = Self::new(vocab_size, embed_dim, num_heads);
+        config.model_type = ModelType::DecoderOnly;
+        config.num_encoder_layers = 0;
+        config
+    }
+
+    /// 创建 Encoder-Only 配置（BERT 风格）
+    pub fn encoder_only(vocab_size: usize, embed_dim: usize, num_heads: usize) -> Self {
+        let mut config = Self::new(vocab_size, embed_dim, num_heads);
+        config.model_type = ModelType::EncoderOnly;
+        config.num_decoder_layers = 0;
+        config
+    }
+
+    /// 设置最大序列长度
+    pub fn with_max_seq_len(mut self, max_seq_len: usize) -> Self {
+        self.max_seq_len = max_seq_len;
+        self
+    }
+
+    /// 设置层数
+    pub fn with_layers(mut self, encoder_layers: usize, decoder_layers: usize) -> Self {
+        self.num_encoder_layers = encoder_layers;
+        self.num_decoder_layers = decoder_layers;
+        self
+    }
+
+    /// 设置 FFN 维度
+    pub fn with_ffn_dim(mut self, ffn_dim: usize) -> Self {
+        self.ffn_dim = ffn_dim;
+        self
+    }
+
+    /// 设置 Dropout
+    pub fn with_dropout(mut self, dropout: f32) -> Self {
+        self.dropout = dropout;
+        self
+    }
+
+    /// 启用 RMSNorm
+    pub fn with_rmsnorm(mut self, use_rmsnorm: bool) -> Self {
+        self.use_rmsnorm = use_rmsnorm;
+        self
+    }
+
+    /// 启用 SwiGLU
+    pub fn with_swigl(mut self, use_swigl: bool) -> Self {
+        self.use_swigl = use_swigl;
+        self
+    }
+
+    /// 启用 RoPE
+    pub fn with_rope(mut self, use_rope: bool) -> Self {
+        self.use_rope = use_rope;
+        self
+    }
+
+    /// 启用 GQA
+    pub fn with_gqa(mut self, kv_heads: usize) -> Self {
+        self.use_gqa = true;
+        self.kv_heads = kv_heads;
+        self
+    }
+}
+
+/// Transformer 模型构建器
+pub struct TransformerBuilder {
+    config: TransformerConfig,
+}
+
+impl TransformerBuilder {
+    pub fn new() -> Self {
+        Self {
+            config: TransformerConfig::new(32000, 512, 8),
+        }
+    }
+
+    pub fn config(mut self, config: TransformerConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    pub fn vocab_size(mut self, vocab_size: usize) -> Self {
+        self.config.vocab_size = vocab_size;
+        self
+    }
+
+    pub fn embed_dim(mut self, embed_dim: usize) -> Self {
+        self.config.embed_dim = embed_dim;
+        self
+    }
+
+    pub fn num_heads(mut self, num_heads: usize) -> Self {
+        self.config.num_heads = num_heads;
+        self
+    }
+
+    pub fn num_layers(mut self, layers: usize) -> Self {
+        self.config.num_encoder_layers = layers;
+        self.config.num_decoder_layers = layers;
+        self
+    }
+
+    pub fn model_type(mut self, model_type: ModelType) -> Self {
+        self.config.model_type = model_type;
+        self
+    }
+
+    pub fn build(self) -> TransformerModel {
+        TransformerModel::new(self.config)
+    }
+}
+
+impl Default for TransformerBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 完整 Transformer 模型
+#[derive(Debug)]
+pub struct TransformerModel {
+    /// 配置
+    pub config: TransformerConfig,
+
+    // Embedding 层
+    pub token_embedding: Option<Embedding>,
+    pub position_embedding: Option<Embedding>,
+
+    // RoPE（可选）
+    pub rope: Option<RoPE>,
+
+    // Encoder-Decoder 架构
+    pub encoder: Option<EncoderStack>,
+    pub decoder: Option<DecoderStack>,
+
+    // Decoder-Only 架构
+    pub decoder_only: Option<DecoderOnlyStack>,
+
+    // 输出层
+    pub output_projection: Option<Linear>,
+
+    // 最终归一化
+    pub final_norm: Option<Box<dyn Normalizer>>,
+}
+
+/// RoPE 结构（简化版）
+#[derive(Debug, Clone)]
+pub struct RoPE {
+    dim: usize,
+    max_seq_len: usize,
+    cos_cache: Tensor,
+    sin_cache: Tensor,
+}
+
+impl RoPE {
+    pub fn new(dim: usize, max_seq_len: usize) -> Self {
+        let inv_freq: Vec<f32> = (0..dim)
+            .step_by(2)
+            .map(|i| 1.0 / (10000.0_f32.powf(i as f32 / dim as f32)))
+            .collect();
+
+        let half_dim = inv_freq.len();
+        let mut cos_data = Vec::with_capacity(max_seq_len * half_dim);
+        let mut sin_data = Vec::with_capacity(max_seq_len * half_dim);
+
+        for pos in 0..max_seq_len {
+            for &inv_f in &inv_freq {
+                let theta = pos as f32 * inv_f;
+                cos_data.push(theta.cos());
+                sin_data.push(theta.sin());
+            }
+        }
+
+        Self {
+            dim,
+            max_seq_len,
+            cos_cache: Tensor::from_vec(cos_data, Dtype::F32)
+                .reshape(vec![max_seq_len, half_dim]),
+            sin_cache: Tensor::from_vec(sin_data, Dtype::F32)
+                .reshape(vec![max_seq_len, half_dim]),
+        }
+    }
+
+    pub fn forward(&self, x: &Tensor) -> Tensor {
+        let shape = x.shape();
+        let (batch, seq_len, dim) = (shape[0], shape[1], shape[2]);
+        let half_dim = dim / 2;
+
+        let mut result = x.clone();
+
+        for b in 0..batch {
+            for pos in 0..seq_len {
+                for i in 0..half_dim {
+                    let x1 = x.data[[b, pos, i * 2]];
+                    let x2 = x.data[[b, pos, i * 2 + 1]];
+                    let c = self.cos_cache.data[[pos, i]];
+                    let s = self.sin_cache.data[[pos, i]];
+
+                    result.data[[b, pos, i * 2]] = x1 * c - x2 * s;
+                    result.data[[b, pos, i * 2 + 1]] = x1 * s + x2 * c;
+                }
+            }
+        }
+
+        result
+    }
+}
+
+/// 归一化 trait（从 encoder 导入）
+pub trait Normalizer: std::fmt::Debug + Send + Sync {
+    fn forward(&self, x: &Tensor) -> Tensor;
+    fn clone_box(&self) -> Box<dyn Normalizer>;
+}
+
+/// LayerNorm 包装器
+#[derive(Debug, Clone)]
+struct LayerNormWrapper(LayerNorm);
+
+impl Normalizer for LayerNormWrapper {
+    fn forward(&self, x: &Tensor) -> Tensor {
+        self.0.forward(x)
+    }
+    fn clone_box(&self) -> Box<dyn Normalizer> {
+        Box::new(self.clone())
+    }
+}
+
+/// RMSNorm 包装器
+#[derive(Debug, Clone)]
+struct RMSNormWrapper(RMSNorm);
+
+impl Normalizer for RMSNormWrapper {
+    fn forward(&self, x: &Tensor) -> Tensor {
+        self.0.forward(x)
+    }
+    fn clone_box(&self) -> Box<dyn Normalizer> {
+        Box::new(self.clone())
+    }
+}
+
+impl Clone for Box<dyn Normalizer> {
+    fn clone(&self) -> Self {
+        self.clone_box()
+    }
+}
+
+impl Clone for TransformerModel {
+    fn clone(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            token_embedding: self.token_embedding.clone(),
+            position_embedding: self.position_embedding.clone(),
+            rope: self.rope.clone(),
+            encoder: self.encoder.clone(),
+            decoder: self.decoder.clone(),
+            decoder_only: self.decoder_only.clone(),
+            output_projection: self.output_projection.clone(),
+            final_norm: self.final_norm.clone(),
+        }
+    }
+}
+
+impl TransformerModel {
+    /// 创建新模型
+    pub fn new(config: TransformerConfig) -> Self {
+        match config.model_type {
+            ModelType::EncoderDecoder => Self::new_encoder_decoder(&config),
+            ModelType::DecoderOnly => Self::new_decoder_only(&config),
+            ModelType::EncoderOnly => Self::new_encoder_only(&config),
+        }
+    }
+
+    /// 创建 Encoder-Decoder 模型
+    fn new_encoder_decoder(config: &TransformerConfig) -> Self {
+        // Token Embedding
+        let token_embedding = Embedding::new(config.vocab_size, config.embed_dim, Dtype::F32);
+
+        // Position Embedding
+        let position_embedding = Embedding::new(
+            config.max_seq_len,
+            config.embed_dim,
+            Dtype::F32,
+        );
+
+        // RoPE（可选）
+        let rope = if config.use_rope {
+            Some(RoPE::new(config.embed_dim, config.max_seq_len))
+        } else {
+            None
+        };
+
+        // Encoder
+        let encoder_config = EncoderConfig {
+            embed_dim: config.embed_dim,
+            num_heads: config.num_heads,
+            ffn_dim: config.ffn_dim,
+            dropout: config.dropout,
+            norm_eps: config.norm_eps,
+            use_rmsnorm: config.use_rmsnorm,
+            use_swigl: config.use_swigl,
+        };
+        let encoder = EncoderStack::new(config.num_encoder_layers, encoder_config);
+
+        // Decoder
+        let decoder_config = DecoderConfig {
+            embed_dim: config.embed_dim,
+            num_heads: config.num_heads,
+            ffn_dim: config.ffn_dim,
+            dropout: config.dropout,
+            norm_eps: config.norm_eps,
+            use_rmsnorm: config.use_rmsnorm,
+            use_swigl: config.use_swigl,
+        };
+        let decoder = DecoderStack::new(config.num_decoder_layers, decoder_config);
+
+        // Output Projection
+        let output_projection = Linear::new(config.embed_dim, config.vocab_size, false, Dtype::F32);
+
+        // Final Norm
+        let final_norm: Box<dyn Normalizer> = if config.use_rmsnorm {
+            Box::new(RMSNormWrapper(RMSNorm::new(config.embed_dim, config.norm_eps)))
+        } else {
+            Box::new(LayerNormWrapper(LayerNorm::new(config.embed_dim, config.norm_eps)))
+        };
+
+        Self {
+            config: config.clone(),
+            token_embedding: Some(token_embedding),
+            position_embedding: Some(position_embedding),
+            rope,
+            encoder: Some(encoder),
+            decoder: Some(decoder),
+            decoder_only: None,
+            output_projection: Some(output_projection),
+            final_norm: Some(final_norm),
+        }
+    }
+
+    /// 创建 Decoder-Only 模型（GPT 风格）
+    fn new_decoder_only(config: &TransformerConfig) -> Self {
+        // Token Embedding
+        let token_embedding = Embedding::new(config.vocab_size, config.embed_dim, Dtype::F32);
+
+        // RoPE（可选）
+        let rope = if config.use_rope {
+            Some(RoPE::new(config.embed_dim, config.max_seq_len))
+        } else {
+            None
+        };
+
+        // Decoder-Only Stack
+        let decoder_config = DecoderConfig {
+            embed_dim: config.embed_dim,
+            num_heads: config.num_heads,
+            ffn_dim: config.ffn_dim,
+            dropout: config.dropout,
+            norm_eps: config.norm_eps,
+            use_rmsnorm: config.use_rmsnorm,
+            use_swigl: config.use_swigl,
+        };
+        let decoder_only = DecoderOnlyStack::new(config.num_decoder_layers, decoder_config);
+
+        // Output Projection（与 embedding 共享权重时可省略）
+        let output_projection = Linear::new(config.embed_dim, config.vocab_size, false, Dtype::F32);
+
+        // Final Norm
+        let final_norm: Box<dyn Normalizer> = if config.use_rmsnorm {
+            Box::new(RMSNormWrapper(RMSNorm::new(config.embed_dim, config.norm_eps)))
+        } else {
+            Box::new(LayerNormWrapper(LayerNorm::new(config.embed_dim, config.norm_eps)))
+        };
+
+        Self {
+            config: config.clone(),
+            token_embedding: Some(token_embedding),
+            position_embedding: None,
+            rope,
+            encoder: None,
+            decoder: None,
+            decoder_only: Some(decoder_only),
+            output_projection: Some(output_projection),
+            final_norm: Some(final_norm),
+        }
+    }
+
+    /// 创建 Encoder-Only 模型（BERT 风格）
+    fn new_encoder_only(config: &TransformerConfig) -> Self {
+        // Token Embedding
+        let token_embedding = Embedding::new(config.vocab_size, config.embed_dim, Dtype::F32);
+
+        // Position Embedding
+        let position_embedding = Embedding::new(
+            config.max_seq_len,
+            config.embed_dim,
+            Dtype::F32,
+        );
+
+        // Encoder
+        let encoder_config = EncoderConfig {
+            embed_dim: config.embed_dim,
+            num_heads: config.num_heads,
+            ffn_dim: config.ffn_dim,
+            dropout: config.dropout,
+            norm_eps: config.norm_eps,
+            use_rmsnorm: config.use_rmsnorm,
+            use_swigl: config.use_swigl,
+        };
+        let encoder = EncoderStack::new(config.num_encoder_layers, encoder_config);
+
+        Self {
+            config: config.clone(),
+            token_embedding: Some(token_embedding),
+            position_embedding: Some(position_embedding),
+            rope: None,
+            encoder: Some(encoder),
+            decoder: None,
+            decoder_only: None,
+            output_projection: None,
+            final_norm: None,
+        }
+    }
+
+    /// 前向传播
+    ///
+    /// # 参数
+    /// * `input_ids` - 输入 token IDs，形状 (batch, seq_len)
+    /// * `encoder_mask` - Encoder mask（仅 Encoder-Decoder 模型）
+    /// * `decoder_mask` - Decoder causal mask
+    ///
+    /// # 返回
+    /// logits，形状 (batch, seq_len, vocab_size)
+    pub fn forward(
+        &self,
+        input_ids: &Tensor,
+        encoder_mask: Option<&Tensor>,
+        decoder_mask: Option<&Tensor>,
+    ) -> Tensor {
+        match self.config.model_type {
+            ModelType::EncoderDecoder => {
+                todo!("Encoder-Decoder forward not fully implemented yet")
+            }
+            ModelType::DecoderOnly => self.forward_decoder_only(input_ids, decoder_mask),
+            ModelType::EncoderOnly => self.forward_encoder_only(input_ids, encoder_mask),
+        }
+    }
+
+    /// Decoder-Only 前向传播
+    fn forward_decoder_only(&self, input_ids: &Tensor, causal_mask: Option<&Tensor>) -> Tensor {
+        // 获取 embeddings
+        let token_emb = self.token_embedding.as_ref().unwrap();
+        let mut x = token_emb.forward(input_ids);
+
+        // 应用 RoPE（如果有）
+        if let Some(rope) = &self.rope {
+            x = rope.forward(&x);
+        }
+
+        // Decoder-Only 堆叠
+        let decoder_only = self.decoder_only.as_ref().unwrap();
+        x = decoder_only.forward(&x, causal_mask);
+
+        // 最终归一化
+        if let Some(norm) = &self.final_norm {
+            x = norm.forward(&x);
+        }
+
+        // 输出投影
+        let output_proj = self.output_projection.as_ref().unwrap();
+        output_proj.forward(&x)
+    }
+
+    /// Encoder-Only 前向传播
+    fn forward_encoder_only(&self, input_ids: &Tensor, mask: Option<&Tensor>) -> Tensor {
+        // 获取 embeddings
+        let token_emb = self.token_embedding.as_ref().unwrap();
+        let pos_emb = self.position_embedding.as_ref().unwrap();
+
+        let mut x = token_emb.forward(input_ids);
+
+        // 添加位置编码
+        // pos_emb.weight 包含所有位置的编码，直接切片获取需要的部分
+        let shape = x.shape();
+        let seq_len = shape[1];
+        let pos_encoding = pos_emb.weight.slice(&[0..seq_len, 0..pos_emb.embed_dim]);
+
+        // 广播加法：(batch, seq_len, embed_dim) + (seq_len, embed_dim)
+        for b in 0..shape[0] {
+            for i in 0..seq_len {
+                for j in 0..pos_emb.embed_dim {
+                    x.data[[b, i, j]] += pos_encoding.data[[i, j]];
+                }
+            }
+        }
+
+        // Encoder 堆叠
+        let encoder = self.encoder.as_ref().unwrap();
+        x = encoder.forward(&x, mask);
+
+        x
+    }
+
+    /// 生成 causal mask
+    pub fn create_causal_mask(&self, seq_len: usize) -> Tensor {
+        let mut mask = vec![1.0_f32; seq_len * seq_len];
+
+        for i in 0..seq_len {
+            for j in 0..seq_len {
+                if j > i {
+                    mask[i * seq_len + j] = 0.0;
+                }
+            }
+        }
+
+        Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![seq_len, seq_len], mask).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+        }
+    }
+
+    /// 生成 padding mask
+    pub fn create_padding_mask(&self, input_ids: &Tensor, pad_token_id: usize) -> Tensor {
+        let shape = input_ids.shape();
+        let (batch, seq_len) = (shape[0], shape[1]);
+
+        let mut mask = vec![1.0_f32; seq_len * seq_len];
+
+        for b in 0..batch {
+            for i in 0..seq_len {
+                if input_ids.data[[b, i]] as usize == pad_token_id {
+                    for j in 0..seq_len {
+                        mask[i * seq_len + j] = 0.0;
+                        mask[j * seq_len + i] = 0.0;
+                    }
+                }
+            }
+        }
+
+        Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![batch, seq_len, seq_len], mask).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+        }
+    }
+
+    /// 获取模型参数量
+    pub fn num_parameters(&self) -> usize {
+        let mut count = 0;
+
+        // Embedding 参数
+        if let Some(emb) = &self.token_embedding {
+            count += emb.weight.len();
+        }
+        if let Some(emb) = &self.position_embedding {
+            count += emb.weight.len();
+        }
+
+        // Encoder 参数
+        if let Some(encoder) = &self.encoder {
+            for layer in &encoder.layers {
+                // Attention
+                count += layer.attention.wq.weight.len();
+                count += layer.attention.wk.weight.len();
+                count += layer.attention.wv.weight.len();
+                count += layer.attention.wo.weight.len();
+
+                // FFN
+                count += layer.ffn_up.weight.len();
+                count += layer.ffn_down.weight.len();
+                if let Some(gate) = &layer.ffn_gate {
+                    count += gate.weight.len();
+                }
+            }
+        }
+
+        // Decoder 参数
+        if let Some(decoder) = &self.decoder {
+            for layer in &decoder.layers {
+                // Self Attention
+                count += layer.self_attention.wq.weight.len();
+                count += layer.self_attention.wk.weight.len();
+                count += layer.self_attention.wv.weight.len();
+                count += layer.self_attention.wo.weight.len();
+
+                // Cross Attention
+                count += layer.cross_attention.wq.weight.len();
+                count += layer.cross_attention.wk.weight.len();
+                count += layer.cross_attention.wv.weight.len();
+                count += layer.cross_attention.wo.weight.len();
+
+                // FFN
+                count += layer.ffn_up.weight.len();
+                count += layer.ffn_down.weight.len();
+                if let Some(gate) = &layer.ffn_gate {
+                    count += gate.weight.len();
+                }
+            }
+        }
+
+        // Decoder-Only 参数
+        if let Some(decoder_only) = &self.decoder_only {
+            for layer in &decoder_only.layers {
+                count += layer.attention.wq.weight.len();
+                count += layer.attention.wk.weight.len();
+                count += layer.attention.wv.weight.len();
+                count += layer.attention.wo.weight.len();
+                count += layer.ffn_up.weight.len();
+                count += layer.ffn_down.weight.len();
+                if let Some(gate) = &layer.ffn_gate {
+                    count += gate.weight.len();
+                }
+            }
+        }
+
+        // Output Projection
+        if let Some(proj) = &self.output_projection {
+            count += proj.weight.len();
+        }
+
+        count
+    }
+
+    /// 打印模型信息
+    pub fn print_summary(&self) {
+        println!("=== Transformer Model Summary ===");
+        println!("Model Type: {:?}", self.config.model_type);
+        println!("Vocab Size: {}", self.config.vocab_size);
+        println!("Max Seq Len: {}", self.config.max_seq_len);
+        println!("Embed Dim: {}", self.config.embed_dim);
+        println!("Num Heads: {}", self.config.num_heads);
+        println!("FFN Dim: {}", self.config.ffn_dim);
+
+        match self.config.model_type {
+            ModelType::EncoderDecoder => {
+                println!("Encoder Layers: {}", self.config.num_encoder_layers);
+                println!("Decoder Layers: {}", self.config.num_decoder_layers);
+            }
+            ModelType::DecoderOnly => {
+                println!("Decoder Layers: {}", self.config.num_decoder_layers);
+            }
+            ModelType::EncoderOnly => {
+                println!("Encoder Layers: {}", self.config.num_encoder_layers);
+            }
+        }
+
+        println!("RMSNorm: {}", self.config.use_rmsnorm);
+        println!("SwiGLU: {}", self.config.use_swigl);
+        println!("RoPE: {}", self.config.use_rope);
+        println!("GQA: {}", self.config.use_gqa);
+
+        println!("Total Parameters: {}", self.num_parameters());
+        println!("================================");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decoder_only_model() {
+        let config = TransformerConfig::decoder_only(1000, 128, 4);
+        let model = TransformerModel::new(config);
+
+        let input = Tensor::from_vec(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], Dtype::F32)
+            .reshape(vec![2, 5]);
+        let causal_mask = model.create_causal_mask(5);
+
+        let output = model.forward(&input, None, Some(&causal_mask));
+        assert_eq!(output.shape(), vec![2, 5, 1000]);
+    }
+
+    #[test]
+    fn test_encoder_only_model() {
+        let config = TransformerConfig::encoder_only(1000, 128, 4);
+        let model = TransformerModel::new(config);
+
+        let input = Tensor::from_vec(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], Dtype::F32)
+            .reshape(vec![2, 5]);
+
+        let output = model.forward(&input, None, None);
+        assert_eq!(output.shape(), vec![2, 5, 128]);
+    }
+
+    #[test]
+    fn test_model_with_rope() {
+        let config = TransformerConfig::decoder_only(1000, 128, 4)
+            .with_rope(true)
+            .with_rmsnorm(true);
+        let model = TransformerModel::new(config);
+
+        let input = Tensor::from_vec(vec![0.0, 1.0, 2.0, 3.0], Dtype::F32)
+            .reshape(vec![1, 4]);
+        let output = model.forward(&input, None, None);
+        assert_eq!(output.shape(), vec![1, 4, 1000]);
+    }
+
+    #[test]
+    fn test_num_parameters() {
+        let config = TransformerConfig::decoder_only(100, 64, 4)
+            .with_layers(0, 2);
+        let model = TransformerModel::new(config);
+
+        let num_params = model.num_parameters();
+        assert!(num_params > 0);
+        println!("Model parameters: {}", num_params);
+    }
+
+    #[test]
+    fn test_model_summary() {
+        let config = TransformerConfig::decoder_only(1000, 256, 8)
+            .with_layers(0, 6)
+            .with_rmsnorm(true)
+            .with_rope(true);
+        let model = TransformerModel::new(config);
+
+        model.print_summary();
+    }
+}
