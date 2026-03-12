@@ -4,6 +4,7 @@
 
 use ndarray::ArrayD;
 use std::ops::{Add, Sub, Mul, Div, Neg};
+use std::sync::Arc;
 
 /// Tensor 数据类型枚举
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -11,6 +12,92 @@ pub enum Dtype {
     F32,
     F16,
     BF16,
+}
+
+/// 操作类型枚举（用于反向传播）
+#[derive(Debug, Clone)]
+pub enum OpType {
+    /// 加法：a + b
+    Add,
+    /// 减法：a - b
+    Sub,
+    /// 乘法：a * b (element-wise)
+    Mul,
+    /// 除法：a / b
+    Div,
+    /// 矩阵乘法：a @ b
+    MatMul,
+    /// 标量乘法：a * scalar
+    MulScalar(f32),
+    /// 标量加法：a + scalar
+    AddScalar(f32),
+    /// 标量减法：a - scalar
+    SubScalar(f32),
+    /// 标量除法：scalar - a
+    RSubScalar(f32),
+    /// 标量除法：a / scalar
+    DivScalar(f32),
+    /// 负号：-a
+    Neg,
+    /// ReLU: max(0, x)
+    Relu,
+    /// GELU
+    Gelu,
+    /// Sigmoid
+    Sigmoid,
+    /// Tanh
+    Tanh,
+    /// Softmax
+    Softmax(usize),
+    /// Swish
+    Swish,
+    /// Leaky ReLU
+    LeakyRelu(f32),
+    /// ELU
+    ELU(f32),
+    /// SELU
+    SELU,
+    /// Softplus
+    Softplus,
+    /// Mish
+    Mish,
+    /// Abs
+    Abs,
+    /// Sqrt
+    Sqrt,
+    /// Square
+    Square,
+    /// Exp
+    Exp,
+    /// Ln
+    Ln,
+    /// Dropout
+    Dropout(f32, Arc<[bool]>),
+    /// Reshape
+    Reshape(Vec<usize>, Vec<usize>), // (old_shape, new_shape)
+    /// Transpose
+    Transpose,
+    /// Slice
+    Slice(Vec<std::ops::Range<usize>>),
+    /// Sum
+    Sum,
+    /// Mean
+    Mean,
+    /// Max
+    Max,
+    /// Min
+    Min,
+}
+
+/// 计算图节点
+#[derive(Debug, Clone)]
+pub struct TensorNode {
+    /// 操作类型
+    pub op: OpType,
+    /// 输入张量（用于反向传播）
+    pub input: Tensor,
+    /// 输出张量的梯度
+    pub output_grad: Option<ArrayD<f32>>,
 }
 
 /// Tensor 结构体
@@ -27,6 +114,10 @@ pub struct Tensor {
     pub requires_grad: bool,
     /// 梯度（用于反向传播）
     pub grad: Option<ArrayD<f32>>,
+    /// 父节点（用于反向传播）
+    pub parents: Vec<TensorNode>,
+    /// 是否是叶子节点（参数张量）
+    pub is_leaf: bool,
 }
 
 impl Tensor {
@@ -38,6 +129,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -51,6 +144,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -61,10 +156,12 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
-    /// 创建需要梯度的参数 Tensor
+    /// 创建需要梯度的参数 Tensor（叶子节点）
     pub fn param(data: ArrayD<f32>, dtype: Dtype) -> Self {
         let dim = data.len();
         Self {
@@ -72,6 +169,8 @@ impl Tensor {
             dtype,
             requires_grad: true,
             grad: Some(ArrayD::zeros(vec![dim])),
+            parents: vec![],
+            is_leaf: true,
         }
     }
 
@@ -82,6 +181,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -92,6 +193,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -103,6 +206,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -127,6 +232,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -152,6 +259,8 @@ impl Tensor {
             dtype,
             requires_grad: true,
             grad: Some(ArrayD::zeros(vec![dim])),
+            parents: vec![],
+            is_leaf: true,
         }
     }
 
@@ -175,6 +284,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -199,6 +310,8 @@ impl Tensor {
             dtype,
             requires_grad: true,
             grad: Some(ArrayD::zeros(vec![dim])),
+            parents: vec![],
+            is_leaf: true,
         }
     }
 
@@ -219,6 +332,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -242,6 +357,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -272,10 +389,12 @@ impl Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: self.grad.clone(),
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
-    /// 转置
+    /// 转置（2D）
     pub fn transpose(&self) -> Self {
         let ndim = self.data.ndim();
         if ndim != 2 {
@@ -286,7 +405,27 @@ impl Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
+    }
+
+    /// 批量转置：(batch, seq, dim) -> (batch, dim, seq)
+    pub fn transpose_batch(&self) -> Self {
+        let shape = self.shape();
+        if shape.len() != 3 {
+            panic!("transpose_batch only supports 3D tensors");
+        }
+        let (batch, seq, dim) = (shape[0], shape[1], shape[2]);
+        let mut result = Tensor::zeros(vec![batch, dim, seq], self.dtype);
+        for b in 0..batch {
+            for i in 0..dim {
+                for j in 0..seq {
+                    result.data[[b, i, j]] = self.data[[b, j, i]];
+                }
+            }
+        }
+        result
     }
 
     /// 创建单位矩阵
@@ -300,6 +439,8 @@ impl Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -342,6 +483,8 @@ impl Tensor {
             dtype: self.dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -355,7 +498,7 @@ impl Tensor {
         self.data.sum() / self.data.len() as f32
     }
 
-    /// 逐元素映射
+    /// 逐元素映射（不追踪梯度）
     pub fn map_data<F>(&self, mut f: F) -> Self
     where
         F: FnMut(f32) -> f32,
@@ -363,8 +506,10 @@ impl Tensor {
         Self {
             data: self.data.mapv(&mut f),
             dtype: self.dtype,
-            requires_grad: self.requires_grad,
+            requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -411,6 +556,8 @@ impl Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -431,6 +578,21 @@ impl Tensor {
             }
         }
     }
+
+    /// 设置 requires_grad 标志
+    pub fn set_requires_grad(&mut self, requires_grad: bool) -> &Self {
+        self.requires_grad = requires_grad;
+        if requires_grad && self.grad.is_none() {
+            self.grad = Some(ArrayD::zeros(self.data.clone().raw_dim()));
+        }
+        self
+    }
+
+    /// 从梯度中分离（保留数据，清除梯度和父节点）
+    pub fn clear_grad(&mut self) {
+        self.grad = None;
+        self.parents.clear();
+    }
 }
 
 // 实现加法
@@ -444,6 +606,8 @@ impl Add for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad || other.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -465,6 +629,8 @@ impl Add<f32> for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -480,6 +646,8 @@ impl Sub for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad || other.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -501,6 +669,8 @@ impl Sub<f32> for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -516,6 +686,8 @@ impl Mul for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad || other.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -537,6 +709,8 @@ impl Mul<f32> for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -552,6 +726,8 @@ impl Div for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad || other.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -565,6 +741,8 @@ impl Div<f32> for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -579,6 +757,8 @@ impl Neg for &Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }

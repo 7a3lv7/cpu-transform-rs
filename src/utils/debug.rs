@@ -220,6 +220,8 @@ mod tests {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         };
         assert!(check_nan(&nan_tensor, "nan_tensor"));
     }

@@ -49,6 +49,8 @@ impl LinearAlgebra for Tensor {
             dtype: self.dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }
@@ -139,6 +141,8 @@ mod tests {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         };
         let t_t = t.transpose_batch();
         assert_eq!(t_t.shape(), vec![2, 4, 3]);

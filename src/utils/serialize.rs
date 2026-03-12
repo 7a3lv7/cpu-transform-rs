@@ -112,6 +112,8 @@ impl Serializable for Tensor {
             dtype,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         })
     }
 }
@@ -139,14 +141,14 @@ impl Serializable for Linear {
     }
 
     fn load_from<R: Read>(reader: &mut R) -> Result<Self, SerializeError> {
-        // 读取维度
+        // 读取维度（不直接使用，从 Tensor 的 shape 中获取）
         let mut in_buf = [0u8; 4];
         reader.read_exact(&mut in_buf)?;
-        let in_features = u32::from_le_bytes(in_buf) as usize;
+        let _in_features = u32::from_le_bytes(in_buf) as usize;
 
         let mut out_buf = [0u8; 4];
         reader.read_exact(&mut out_buf)?;
-        let out_features = u32::from_le_bytes(out_buf) as usize;
+        let _out_features = u32::from_le_bytes(out_buf) as usize;
 
         // 读取 bias 标志
         let mut has_bias_buf = [0u8; 1];
@@ -163,12 +165,7 @@ impl Serializable for Linear {
             None
         };
 
-        Ok(Linear {
-            weight,
-            bias,
-            in_features,
-            out_features,
-        })
+        Ok(Linear::from_params(weight, bias))
     }
 }
 

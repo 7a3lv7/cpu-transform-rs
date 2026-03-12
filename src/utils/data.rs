@@ -52,6 +52,8 @@ impl DataLoader {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         };
 
         let targets_tensor = Tensor {
@@ -59,6 +61,8 @@ impl DataLoader {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         };
 
         Self::new(inputs_tensor, targets_tensor, batch_size, shuffle)
@@ -155,6 +159,8 @@ impl<'a> BatchIterator<'a> {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         };
 
         let targets_tensor = Tensor {
@@ -162,6 +168,8 @@ impl<'a> BatchIterator<'a> {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         };
 
         self.current_batch += 1;

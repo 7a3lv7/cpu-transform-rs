@@ -80,6 +80,8 @@ impl Embedding {
                 dtype: self.weight.dtype,
                 requires_grad: false,
                 grad: None,
+                parents: vec![],
+                is_leaf: false,
             };
         }
 
@@ -104,6 +106,8 @@ impl Embedding {
                 dtype: self.weight.dtype,
                 requires_grad: false,
                 grad: None,
+                parents: vec![],
+                is_leaf: false,
             };
         }
 

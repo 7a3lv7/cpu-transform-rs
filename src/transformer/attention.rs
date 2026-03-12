@@ -2,7 +2,6 @@
 
 use crate::tensor::{Dtype, Tensor};
 use crate::MatMul;
-use crate::LinearAlgebra;
 use crate::ActivationFunctions;
 
 /// Scaled Dot-Product Self-Attention
@@ -128,6 +127,8 @@ impl SelfAttention {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 
@@ -149,6 +150,8 @@ impl SelfAttention {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }

@@ -366,6 +366,8 @@ impl SlidingWindowAttention {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
     }
 }

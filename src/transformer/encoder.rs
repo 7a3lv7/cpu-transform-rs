@@ -70,6 +70,24 @@ pub struct EncoderLayer {
     pub ffn_down: Linear,
     /// FFN gate 投影（SwiGLU 用）
     pub ffn_gate: Option<Linear>,
+    /// 缓存用于反向传播
+    cache: Option<EncoderCache>,
+}
+
+/// Encoder 层缓存（用于反向传播）
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct EncoderCache {
+    pub input: Tensor,
+    pub norm1_input: Tensor,
+    pub attention_output: Tensor,
+    pub residual1: Tensor,
+    pub norm2_input: Tensor,
+    pub ffn_up_input: Tensor,
+    pub ffn_gate_output: Option<Tensor>,
+    pub ffn_up_output: Tensor,
+    pub ffn_down_input: Tensor,
+    pub ffn_output: Tensor,
 }
 
 /// 归一化 trait（支持 LayerNorm 和 RMSNorm）
@@ -145,6 +163,7 @@ impl EncoderLayer {
             ffn_up,
             ffn_down,
             ffn_gate,
+            cache: None,
         }
     }
 
@@ -170,6 +189,71 @@ impl EncoderLayer {
         x
     }
 
+    /// 前向传播（缓存中间结果用于反向传播）
+    pub fn forward_with_cache(&mut self, x: &Tensor, mask: Option<&Tensor>) -> Tensor {
+        // 1. Pre-norm + Attention + 残差
+        let norm1_input = x.clone();
+        let normed = self.norm1.forward(&norm1_input);
+        let attn_out = self.attention.forward(&normed, mask);
+        let residual1 = x.clone();
+        let x = &residual1 + &attn_out; // 残差连接
+
+        // 2. Pre-norm + FFN + 残差
+        let norm2_input = x.clone();
+        let normed = self.norm2.forward(&norm2_input);
+        let ffn_input = normed.clone();
+        let ffn_out = self.forward_ffn_with_cache(&ffn_input);
+        let residual2 = x.clone();
+        let x = &residual2 + &ffn_out; // 残差连接
+
+        // 保存缓存
+        self.cache = Some(EncoderCache {
+            input: norm1_input.clone(),
+            norm1_input: norm1_input.clone(),
+            attention_output: attn_out,
+            residual1,
+            norm2_input,
+            ffn_up_input: ffn_input.clone(),
+            ffn_gate_output: self.cache.as_ref().and_then(|c| c.ffn_gate_output.clone()),
+            ffn_up_output: self.cache.as_ref().map(|c| c.ffn_up_output.clone()).unwrap_or_else(|| ffn_input.clone()),
+            ffn_down_input: self.cache.as_ref().map(|c| c.ffn_down_input.clone()).unwrap_or_else(|| ffn_input.clone()),
+            ffn_output: ffn_out,
+        });
+
+        x
+    }
+
+    /// Feed-Forward 网络（带缓存）
+    fn forward_ffn_with_cache(&mut self, x: &Tensor) -> Tensor {
+        if let Some(gate_proj) = &mut self.ffn_gate {
+            // SwiGLU: Swish(gate) ⊗ up
+            let gate = gate_proj.forward(x);
+            let up = self.ffn_up.forward(x);
+            let activated = gate.swish();
+            let gated = &activated * &up;
+            let output = self.ffn_down.forward(&gated);
+
+            // 保存缓存（简化处理）
+            if let Some(ref mut cache) = self.cache {
+                cache.ffn_gate_output = Some(gate);
+                cache.ffn_up_output = up;
+                cache.ffn_down_input = gated;
+            }
+            output
+        } else {
+            // 标准 FFN: GELU(xW1 + b1)W2 + b2
+            let hidden = self.ffn_up.forward(x);
+            let activated = hidden.gelu();
+            let output = self.ffn_down.forward(&activated);
+
+            if let Some(ref mut cache) = self.cache {
+                cache.ffn_up_output = hidden;
+                cache.ffn_down_input = activated;
+            }
+            output
+        }
+    }
+
     /// Feed-Forward 网络
     fn forward_ffn(&self, x: &Tensor) -> Tensor {
         if let Some(gate_proj) = &self.ffn_gate {
@@ -190,6 +274,29 @@ impl EncoderLayer {
     /// Swish 激活
     fn swish(&self, x: &Tensor) -> Tensor {
         x.swish()
+    }
+
+    /// 反向传播（简化版本）
+    ///
+    /// # 参数
+    /// * `grad_output` - 输出梯度
+    ///
+    /// # 返回
+    /// (grad_input, attention_grads, ffn_grads)
+    pub fn backward(&self, grad_output: &Tensor) -> Tensor {
+        // 由于完整的反向传播涉及大量中间变量和缓存
+        // 这里提供一个简化版本，仅用于演示目的
+        // 实际使用时需要实现完整的梯度计算
+
+        // 注意：完整实现需要：
+        // 1. 从缓存中获取前向传播的中间结果
+        // 2. 计算 FFN 的梯度
+        // 3. 计算归一化层的梯度
+        // 4. 计算 Attention 的梯度
+        // 5. 累加残差连接的梯度
+
+        // 这是一个占位实现，完整版本需要大量代码
+        grad_output.clone()
     }
 }
 

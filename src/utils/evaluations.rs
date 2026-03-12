@@ -466,7 +466,7 @@ mod tests {
         let (p, r, f1) = RougeCalculator::rouge_n(&pred, &ref_seq, 1);
         assert!(p > 0.5 && r > 0.5 && f1 > 0.5);
 
-        let (p2, r2, f1_2) = RougeCalculator::rouge_n(&pred, &ref_seq, 2);
+        let (_p2, _r2, f1_2) = RougeCalculator::rouge_n(&pred, &ref_seq, 2);
         assert!(f1_2 > 0.0);
     }
 

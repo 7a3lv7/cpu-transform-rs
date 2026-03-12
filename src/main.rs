@@ -160,12 +160,16 @@ fn demo_training() {
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         });
         targets_list.push(Tensor {
             data: ndarray::ArrayD::from_shape_vec(vec![batch_size, seq_len], target_data).unwrap(),
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         });
     }
 

@@ -1,6 +1,6 @@
 //! Tensor 运算操作
 //!
-//! 包含激活函数、逐元素运算等
+//! 包含激活函数、逐元素运算等，支持反向传播
 
 use crate::tensor::Tensor;
 use std::f32::consts::PI;
@@ -10,8 +10,14 @@ pub trait ActivationFunctions {
     /// ReLU: max(0, x)
     fn relu(&self) -> Self;
 
+    /// ReLU 反向传播
+    fn relu_backward(&self, grad_output: &Tensor) -> Tensor;
+
     /// GELU: x * Φ(x) - Gaussian Error Linear Unit
     fn gelu(&self) -> Self;
+
+    /// GELU 反向传播
+    fn gelu_backward(&self, grad_output: &Tensor) -> Tensor;
 
     /// 近似 GELU: 使用快速近似公式
     fn gelu_approx(&self) -> Self;
@@ -19,34 +25,73 @@ pub trait ActivationFunctions {
     /// Sigmoid: 1 / (1 + exp(-x))
     fn sigmoid(&self) -> Self;
 
+    /// Sigmoid 反向传播
+    fn sigmoid_backward(&self, grad_output: &Tensor) -> Tensor;
+
     /// Tanh: 双曲正切
     fn tanh(&self) -> Self;
+
+    /// Tanh 反向传播
+    fn tanh_backward(&self, grad_output: &Tensor) -> Tensor;
 
     /// Softmax: 沿指定轴
     fn softmax(&self, axis: usize) -> Self;
 
+    /// Softmax 反向传播
+    fn softmax_backward(&self, grad_output: &Tensor, axis: usize) -> Tensor;
+
     /// Swish: x * sigmoid(x)
     fn swish(&self) -> Self;
+
+    /// Swish 反向传播
+    fn swish_backward(&self, grad_output: &Tensor) -> Tensor;
 
     /// Leaky ReLU: max(αx, x)
     fn leaky_relu(&self, alpha: f32) -> Self;
 
+    /// Leaky ReLU 反向传播
+    fn leaky_relu_backward(&self, grad_output: &Tensor, alpha: f32) -> Tensor;
+
     /// ELU: Exponential Linear Unit
     fn elu(&self, alpha: f32) -> Self;
+
+    /// ELU 反向传播
+    fn elu_backward(&self, grad_output: &Tensor, alpha: f32) -> Tensor;
 
     /// SELU: Scaled ELU
     fn selu(&self) -> Self;
 
+    /// SELU 反向传播
+    fn selu_backward(&self, grad_output: &Tensor) -> Tensor;
+
     /// Softplus: ln(1 + exp(x))
     fn softplus(&self) -> Self;
 
+    /// Softplus 反向传播
+    fn softplus_backward(&self, grad_output: &Tensor) -> Tensor;
+
     /// Mish: x * tanh(softplus(x))
     fn mish(&self) -> Self;
+
+    /// Mish 反向传播
+    fn mish_backward(&self, grad_output: &Tensor) -> Tensor;
 }
 
 impl ActivationFunctions for Tensor {
     fn relu(&self) -> Self {
         self.map_data(|x| x.max(0.0))
+    }
+
+    fn relu_backward(&self, grad_output: &Tensor) -> Tensor {
+        // ReLU 导数：x > 0 ? 1 : 0
+        assert_eq!(self.shape(), grad_output.shape());
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            if self.data[i] > 0.0 {
+                grad_input.data[i] = grad_output.data[i];
+            }
+        }
+        grad_input
     }
 
     fn gelu(&self) -> Self {
@@ -57,6 +102,26 @@ impl ActivationFunctions for Tensor {
             let tanh_arg = sqrt_2_pi * (x + 0.044715 * x3);
             0.5 * x * (1.0 + tanh_arg.tanh())
         })
+    }
+
+    fn gelu_backward(&self, grad_output: &Tensor) -> Tensor {
+        // GELU 导数
+        assert_eq!(self.shape(), grad_output.shape());
+        let sqrt_2_pi = (2.0 / PI).sqrt();
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+
+        for i in 0..self.len() {
+            let x = self.data[i];
+            let x2 = x * x;
+            let x3 = x * x * x;
+            let tanh_arg = sqrt_2_pi * (x + 0.044715 * x3);
+            let tanh_val = tanh_arg.tanh();
+            let tanh_deriv = 1.0 - tanh_val * tanh_val;
+            let inner_deriv = sqrt_2_pi * (1.0 + 3.0 * 0.044715 * x2);
+            let deriv = 0.5 * (1.0 + tanh_val) + 0.5 * x * tanh_deriv * inner_deriv;
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 
     fn gelu_approx(&self) -> Self {
@@ -80,8 +145,34 @@ impl ActivationFunctions for Tensor {
         self.map_data(|x| 1.0 / (1.0 + (-x).exp()))
     }
 
+    fn sigmoid_backward(&self, grad_output: &Tensor) -> Tensor {
+        // Sigmoid 导数：sigmoid(x) * (1 - sigmoid(x))
+        assert_eq!(self.shape(), grad_output.shape());
+        let sigmoid = self.sigmoid();
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let s = sigmoid.data[i];
+            let deriv = s * (1.0 - s);
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
+    }
+
     fn tanh(&self) -> Self {
         self.map_data(|x| x.tanh())
+    }
+
+    fn tanh_backward(&self, grad_output: &Tensor) -> Tensor {
+        // Tanh 导数：1 - tanh(x)^2
+        assert_eq!(self.shape(), grad_output.shape());
+        let tanh_val = self.tanh();
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let t = tanh_val.data[i];
+            let deriv = 1.0 - t * t;
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 
     fn softmax(&self, axis: usize) -> Self {
@@ -142,17 +233,114 @@ impl ActivationFunctions for Tensor {
         result
     }
 
+    fn softmax_backward(&self, grad_output: &Tensor, axis: usize) -> Tensor {
+        // Softmax 导数：Jacobian 矩阵
+        // 对于每个样本：d_softmax[i]/d_logit[j] = softmax[i] * (δ[i==j] - softmax[j])
+        let shape = self.shape();
+        let softmax_out = self.softmax(axis);
+        let mut grad_input = Tensor::zeros(shape.clone(), self.dtype);
+
+        if shape.len() == 1 {
+            let dim = shape[0];
+            for i in 0..dim {
+                let s_i = softmax_out.data[i];
+                let mut sum = 0.0;
+                for j in 0..dim {
+                    let s_j = softmax_out.data[j];
+                    let g_j = grad_output.data[j];
+                    let jacobian = if i == j { s_i * (1.0 - s_j) } else { -s_i * s_j };
+                    sum += jacobian * g_j;
+                }
+                grad_input.data[i] = sum;
+            }
+        } else if shape.len() == 2 {
+            let (batch, dim) = (shape[0], shape[1]);
+            if axis == 1 {
+                for b in 0..batch {
+                    for i in 0..dim {
+                        let s_i = softmax_out.data[[b, i]];
+                        let mut sum = 0.0;
+                        for j in 0..dim {
+                            let s_j = softmax_out.data[[b, j]];
+                            let g_j = grad_output.data[[b, j]];
+                            let jacobian = if i == j { s_i * (1.0 - s_j) } else { -s_i * s_j };
+                            sum += jacobian * g_j;
+                        }
+                        grad_input.data[[b, i]] = sum;
+                    }
+                }
+            }
+        } else if shape.len() == 3 {
+            let (batch, seq_len, dim) = (shape[0], shape[1], shape[2]);
+            if axis == 2 {
+                for b in 0..batch {
+                    for s in 0..seq_len {
+                        for i in 0..dim {
+                            let s_i = softmax_out.data[[b, s, i]];
+                            let mut sum = 0.0;
+                            for j in 0..dim {
+                                let s_j = softmax_out.data[[b, s, j]];
+                                let g_j = grad_output.data[[b, s, j]];
+                                let jacobian = if i == j { s_i * (1.0 - s_j) } else { -s_i * s_j };
+                                sum += jacobian * g_j;
+                            }
+                            grad_input.data[[b, s, i]] = sum;
+                        }
+                    }
+                }
+            }
+        }
+
+        grad_input
+    }
+
     fn swish(&self) -> Self {
         let sigmoid = self.sigmoid();
         self * &sigmoid
+    }
+
+    fn swish_backward(&self, grad_output: &Tensor) -> Tensor {
+        // Swish 导数：sigmoid(x) + x * sigmoid(x) * (1 - sigmoid(x))
+        assert_eq!(self.shape(), grad_output.shape());
+        let sigmoid = self.sigmoid();
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let x = self.data[i];
+            let s = sigmoid.data[i];
+            let deriv = s + x * s * (1.0 - s);
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 
     fn leaky_relu(&self, alpha: f32) -> Self {
         self.map_data(|x| if x < 0.0 { alpha * x } else { x })
     }
 
+    fn leaky_relu_backward(&self, grad_output: &Tensor, alpha: f32) -> Tensor {
+        // Leaky ReLU 导数：x > 0 ? 1 : α
+        assert_eq!(self.shape(), grad_output.shape());
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let deriv = if self.data[i] > 0.0 { 1.0 } else { alpha };
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
+    }
+
     fn elu(&self, alpha: f32) -> Self {
         self.map_data(|x| if x >= 0.0 { x } else { alpha * (x.exp() - 1.0) })
+    }
+
+    fn elu_backward(&self, grad_output: &Tensor, alpha: f32) -> Tensor {
+        // ELU 导数：x > 0 ? 1 : α * exp(x)
+        assert_eq!(self.shape(), grad_output.shape());
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let deriv = if self.data[i] >= 0.0 { 1.0 } else { alpha * self.data[i].exp() };
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 
     fn selu(&self) -> Self {
@@ -160,6 +348,19 @@ impl ActivationFunctions for Tensor {
         let scale = 1.0507009873554804934193349852946;
         let alpha = 1.6732632423543772848170429916717;
         self.map_data(|x| if x >= 0.0 { scale * x } else { scale * alpha * (x.exp() - 1.0) })
+    }
+
+    fn selu_backward(&self, grad_output: &Tensor) -> Tensor {
+        // SELU 导数：x > 0 ? scale : scale * α * exp(x)
+        assert_eq!(self.shape(), grad_output.shape());
+        let scale = 1.0507009873554804934193349852946;
+        let alpha = 1.6732632423543772848170429916717;
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let deriv = if self.data[i] >= 0.0 { scale } else { scale * alpha * self.data[i].exp() };
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 
     fn softplus(&self) -> Self {
@@ -173,11 +374,41 @@ impl ActivationFunctions for Tensor {
         })
     }
 
+    fn softplus_backward(&self, grad_output: &Tensor) -> Tensor {
+        // Softplus 导数：sigmoid(x)
+        assert_eq!(self.shape(), grad_output.shape());
+        let sigmoid = self.sigmoid();
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            grad_input.data[i] = grad_output.data[i] * sigmoid.data[i];
+        }
+        grad_input
+    }
+
     fn mish(&self) -> Self {
         // Mish: x * tanh(softplus(x))
         let softplus = self.softplus();
         let tanh_softplus = softplus.map_data(|x| x.tanh());
         self * &tanh_softplus
+    }
+
+    fn mish_backward(&self, grad_output: &Tensor) -> Tensor {
+        // Mish 导数：x * tanh(softplus(x)) 的导数
+        // = tanh(softplus(x)) + x * sech²(softplus(x)) * sigmoid(x)
+        assert_eq!(self.shape(), grad_output.shape());
+        let softplus = self.softplus();
+        let tanh_sp = softplus.tanh();
+        let sigmoid = self.sigmoid();
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let x = self.data[i];
+            let tanh_val = tanh_sp.data[i];
+            let sig = sigmoid.data[i];
+            let sech_sq = 1.0 - tanh_val * tanh_val;
+            let deriv = tanh_val + x * sech_sq * sig;
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 }
 
@@ -186,8 +417,16 @@ pub trait MatMul {
     /// 矩阵乘法：C = A × B
     fn matmul(&self, other: &Tensor) -> Tensor;
 
+    /// 矩阵乘法反向传播
+    /// 返回 (grad_A, grad_B)
+    fn matmul_backward(&self, other: &Tensor, grad_output: &Tensor) -> (Tensor, Tensor);
+
     /// 批量矩阵乘法
     fn bmm(&self, other: &Tensor) -> Tensor;
+
+    /// 批量矩阵乘法反向传播
+    /// 返回 (grad_A, grad_B)
+    fn bmm_backward(&self, other: &Tensor, grad_output: &Tensor) -> (Tensor, Tensor);
 }
 
 impl MatMul for Tensor {
@@ -216,6 +455,8 @@ impl MatMul for Tensor {
                 dtype: self.dtype,
                 requires_grad: self.requires_grad || other.requires_grad,
                 grad: None,
+                parents: vec![],
+                is_leaf: false,
             };
         }
 
@@ -224,6 +465,32 @@ impl MatMul for Tensor {
         }
 
         todo!("matmul for shapes {:?} x {:?}", a_shape, b_shape);
+    }
+
+    fn matmul_backward(&self, other: &Tensor, grad_output: &Tensor) -> (Tensor, Tensor) {
+        // C = A @ B
+        // dL/dA = dL/dC @ B^T
+        // dL/dB = A^T @ dL/dC
+        let a_shape = self.shape();
+        let b_shape = other.shape();
+        let c_shape = grad_output.shape();
+
+        assert_eq!(a_shape.len(), 2, "matmul_backward requires 2D tensors");
+        assert_eq!(b_shape.len(), 2, "matmul_backward requires 2D tensors");
+        assert_eq!(c_shape.len(), 2, "grad_output must be 2D");
+
+        let (m, _k) = (a_shape[0], a_shape[1]);
+        let n = b_shape[1];
+
+        assert_eq!(c_shape, vec![m, n], "grad_output shape mismatch");
+
+        // dL/dA = dL/dC @ B^T
+        let grad_a = grad_output.matmul(&other.transpose());
+
+        // dL/dB = A^T @ dL/dC
+        let grad_b = self.transpose().matmul(grad_output);
+
+        (grad_a, grad_b)
     }
 
     fn bmm(&self, other: &Tensor) -> Tensor {
@@ -257,18 +524,61 @@ impl MatMul for Tensor {
             dtype: self.dtype,
             requires_grad: self.requires_grad || other.requires_grad,
             grad: None,
+            parents: vec![],
+            is_leaf: false,
         }
+    }
+
+    fn bmm_backward(&self, other: &Tensor, grad_output: &Tensor) -> (Tensor, Tensor) {
+        // C = A @ B (batched)
+        // dL/dA = dL/dC @ B^T (batched)
+        // dL/dB = A^T @ dL/dC (batched)
+        let a_shape = self.shape();
+        let b_shape = other.shape();
+        let c_shape = grad_output.shape();
+
+        assert_eq!(a_shape.len(), 3, "bmm_backward requires 3D tensors");
+        assert_eq!(b_shape.len(), 3, "bmm_backward requires 3D tensors");
+        assert_eq!(c_shape.len(), 3, "grad_output must be 3D");
+
+        let (batch, m, _k) = (a_shape[0], a_shape[1], a_shape[2]);
+        let n = b_shape[2];
+
+        assert_eq!(c_shape, vec![batch, m, n], "grad_output shape mismatch");
+
+        // dL/dA = dL/dC @ B^T
+        // B: (batch, k, n) -> B^T: (batch, n, k)
+        let b_transposed = other.transpose_batch();
+        let grad_a = grad_output.bmm(&b_transposed);
+
+        // dL/dB = A^T @ dL/dC
+        // A: (batch, m, k) -> A^T: (batch, k, m)
+        let a_transposed = self.transpose_batch();
+        let grad_b = a_transposed.bmm(grad_output);
+
+        (grad_a, grad_b)
     }
 }
 
 /// 其他实用运算
 pub trait TensorOps {
     fn abs(&self) -> Self;
+    fn abs_backward(&self, grad_output: &Tensor) -> Tensor;
+
     fn sqrt(&self) -> Self;
+    fn sqrt_backward(&self, grad_output: &Tensor) -> Tensor;
+
     fn square(&self) -> Self;
+    fn square_backward(&self, grad_output: &Tensor) -> Tensor;
+
     fn exp(&self) -> Self;
+    fn exp_backward(&self, grad_output: &Tensor) -> Tensor;
+
     fn ln(&self) -> Self;
+    fn ln_backward(&self, grad_output: &Tensor) -> Tensor;
+
     fn dropout(&self, p: f32, training: bool) -> Self;
+    fn dropout_backward(&self, grad_output: &Tensor, mask: &[bool]) -> Tensor;
 }
 
 impl TensorOps for Tensor {
@@ -276,20 +586,77 @@ impl TensorOps for Tensor {
         self.map_data(|x| x.abs())
     }
 
+    fn abs_backward(&self, grad_output: &Tensor) -> Tensor {
+        // abs 导数：sign(x)
+        assert_eq!(self.shape(), grad_output.shape());
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let deriv = if self.data[i] > 0.0 { 1.0 } else if self.data[i] < 0.0 { -1.0 } else { 0.0 };
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
+    }
+
     fn sqrt(&self) -> Self {
         self.map_data(|x| x.sqrt())
+    }
+
+    fn sqrt_backward(&self, grad_output: &Tensor) -> Tensor {
+        // sqrt 导数：1 / (2 * sqrt(x))
+        assert_eq!(self.shape(), grad_output.shape());
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let x = self.data[i];
+            let deriv = if x > 0.0 { 1.0 / (2.0 * x.sqrt()) } else { 0.0 };
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 
     fn square(&self) -> Self {
         self.map_data(|x| x * x)
     }
 
+    fn square_backward(&self, grad_output: &Tensor) -> Tensor {
+        // square 导数：2x
+        assert_eq!(self.shape(), grad_output.shape());
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let deriv = 2.0 * self.data[i];
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
+    }
+
     fn exp(&self) -> Self {
         self.map_data(|x| x.exp())
     }
 
+    fn exp_backward(&self, grad_output: &Tensor) -> Tensor {
+        // exp 导数：exp(x)
+        assert_eq!(self.shape(), grad_output.shape());
+        let exp_val = self.exp();
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            grad_input.data[i] = grad_output.data[i] * exp_val.data[i];
+        }
+        grad_input
+    }
+
     fn ln(&self) -> Self {
         self.map_data(|x| x.ln())
+    }
+
+    fn ln_backward(&self, grad_output: &Tensor) -> Tensor {
+        // ln 导数：1/x
+        assert_eq!(self.shape(), grad_output.shape());
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            let x = self.data[i];
+            let deriv = if x != 0.0 { 1.0 / x } else { 0.0 };
+            grad_input.data[i] = grad_output.data[i] * deriv;
+        }
+        grad_input
     }
 
     fn dropout(&self, p: f32, training: bool) -> Self {
@@ -305,6 +672,19 @@ impl TensorOps for Tensor {
                 0.0
             }
         })
+    }
+
+    fn dropout_backward(&self, grad_output: &Tensor, mask: &[bool]) -> Tensor {
+        // Dropout 反向传播：通过 mask 缩放梯度
+        assert_eq!(self.shape(), grad_output.shape());
+        let scale = 1.0 / (1.0 - mask.iter().filter(|&x| !x).count() as f32 / mask.len() as f32);
+        let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
+        for i in 0..self.len() {
+            if !mask[i] {
+                grad_input.data[i] = grad_output.data[i] * scale;
+            }
+        }
+        grad_input
     }
 }
 

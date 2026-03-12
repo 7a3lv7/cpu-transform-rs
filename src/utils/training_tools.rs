@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn test_checkpoint_manager() {
         let temp_dir = "/tmp/test_checkpoints";
-        let mut manager = CheckpointManager::new(temp_dir, 10, 3);
+        let manager = CheckpointManager::new(temp_dir, 10, 3);
 
         assert!(manager.should_save(10));
         assert!(!manager.should_save(15));

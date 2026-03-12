@@ -331,7 +331,6 @@ mod tests {
     fn test_grad_utils() {
         use crate::tensor::{Tensor, Dtype};
         use crate::nn::Linear;
-        use crate::MatMul;
 
         // 创建测试数据
         let input = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], Dtype::F32)

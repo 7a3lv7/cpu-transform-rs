@@ -2,7 +2,7 @@
 
 use rust_transformer::tensor::{Tensor, Dtype, ActivationFunctions, MatMul};
 use rust_transformer::transformer::{
-    TransformerModel, TransformerConfig, ModelType,
+    TransformerModel, TransformerConfig,
     MultiHeadAttention, SelfAttention,
 };
 use rust_transformer::nn::{Linear, Embedding, LayerNorm, RMSNorm};
@@ -265,6 +265,8 @@ fn test_long_sequence() {
         dtype: Dtype::F32,
         requires_grad: false,
         grad: None,
+        parents: vec![],
+        is_leaf: false,
     };
 
     let causal_mask = model.create_causal_mask(seq_len);
