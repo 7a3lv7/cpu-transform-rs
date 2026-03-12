@@ -4,7 +4,8 @@
 
 use rust_transformer::transformer::{TransformerModel, TransformerConfig};
 use rust_transformer::tensor::{Tensor, Dtype};
-use rust_transformer::training::{CrossEntropyLoss, Loss, AdamW};
+use rust_transformer::training::{AdamW, Trainer, TrainingConfig};
+use rust_transformer::utils::{TextGenerator, GenerationConfig};
 
 fn main() {
     println!("🦀 Rust Transformer - 纯 CPU 实现");
@@ -18,6 +19,9 @@ fn main() {
 
     // 演示 3：简单训练循环
     demo_training();
+
+    // 演示 4：文本生成/推理
+    demo_inference();
 }
 
 /// 演示 Decoder-Only 模型
@@ -97,12 +101,12 @@ fn demo_encoder_only() {
     println!();
 }
 
-/// 演示简单训练
+/// 演示训练循环
 fn demo_training() {
     println!("=== 演示 3: 简单训练循环 ===\n");
 
     // 创建小型模型
-    let config = TransformerConfig::decoder_only(
+    let model_config = TransformerConfig::decoder_only(
         100,   // 小词汇表
         64,    // 小 embed_dim
         4,     // 少头数
@@ -111,68 +115,84 @@ fn demo_training() {
     .with_rmsnorm(true)
     .with_rope(false);
 
-    let model = TransformerModel::new(config);
-    println!("创建模型完成，参数量：{}", model.num_parameters());
+    // 训练配置
+    let train_config = TrainingConfig {
+        batch_size: 4,
+        seq_len: 8,
+        learning_rate: 0.001,
+        weight_decay: 0.01,
+        gradient_clip: 1.0,
+        warmup_steps: 10,
+        total_steps: 50,
+    };
+
+    // 创建训练器
+    let mut trainer = Trainer::new(
+        TransformerModel::new(model_config),
+        train_config,
+    );
+
+    println!("创建模型完成，参数量：{}", trainer.model.num_parameters());
+    println!("训练配置：batch_size={}, lr={}, gradient_clip={}",
+             trainer.config.batch_size, trainer.config.learning_rate, trainer.config.gradient_clip);
 
     // 创建虚拟训练数据
-    let batch_size = 4;
-    let seq_len = 8;
-
-    // 输入：随机 token IDs
-    let mut input_ids_data = Vec::with_capacity(batch_size * seq_len);
-    let mut target_ids_data = Vec::with_capacity(batch_size * seq_len);
+    let batch_size = trainer.config.batch_size;
+    let seq_len = trainer.config.seq_len;
 
     use rand::Rng;
     let mut rng = rand::thread_rng();
 
-    for _ in 0..batch_size {
-        for _ in 0..seq_len {
-            input_ids_data.push(rng.gen_range(0..100) as f32);
-            target_ids_data.push(rng.gen_range(0..100) as f32);
+    // 生成多组训练数据
+    let num_samples = 10;
+    let mut inputs_list: Vec<Tensor> = Vec::new();
+    let mut targets_list: Vec<Tensor> = Vec::new();
+
+    for _ in 0..num_samples {
+        let mut input_data = Vec::with_capacity(batch_size * seq_len);
+        let mut target_data = Vec::with_capacity(batch_size * seq_len);
+        for _ in 0..batch_size * seq_len {
+            input_data.push(rng.gen_range(0..100) as f32);
+            target_data.push(rng.gen_range(0..100) as f32);
         }
+        inputs_list.push(Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![batch_size, seq_len], input_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+        });
+        targets_list.push(Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![batch_size, seq_len], target_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+        });
     }
 
-    let input_ids = Tensor {
-        data: ndarray::ArrayD::from_shape_vec(vec![batch_size, seq_len], input_ids_data).unwrap(),
-        dtype: Dtype::F32,
-        requires_grad: false,
-        grad: None,
-    };
+    // 创建优化器
+    let mut optimizer = AdamW::default_params(0.001, 0.01);
 
-    let targets = Tensor {
-        data: ndarray::ArrayD::from_shape_vec(vec![batch_size, seq_len], target_ids_data).unwrap(),
-        dtype: Dtype::F32,
-        requires_grad: false,
-        grad: None,
-    };
+    println!("\n开始训练演示（使用完整 train_step）...\n");
+    println!("{:<10} {:<12} {:<12}", "Step", "Loss", "Grad Norm");
+    println!("{}", "-".repeat(40));
 
-    // 创建 causal mask
-    let causal_mask = model.create_causal_mask(seq_len);
+    // 训练循环 - 使用完整的 train_step
+    for step in 0..10 {
+        // 选择一个样本
+        let sample_idx = step % num_samples;
+        let inputs = &inputs_list[sample_idx];
+        let targets = &targets_list[sample_idx];
 
-    // 损失函数和优化器
-    let loss_fn = CrossEntropyLoss::new();
-    let optimizer = AdamW::default_params(0.001, 0.01);
-    let _ = optimizer; // 仅演示，不使用
+        // 使用完整的 train_step（包含反向传播）
+        let loss = trainer.train_step(inputs, targets, &mut optimizer);
 
-    println!("\n开始训练演示（5 步）...\n");
-
-    // 简化训练循环（仅演示）
-    for step in 0..5 {
-        // 前向传播
-        let logits = model.forward(&input_ids, None, Some(&causal_mask));
-
-        // 计算损失
-        let loss = loss_fn.forward(&logits, &targets);
-
-        // 打印进度
-        println!("Step {}: Loss = {:.4}", step + 1, loss);
-
-        // 注意：由于我们没有实现完整的反向传播，这里仅演示前向
-        // 实际训练需要实现 autodiff 或手动反向传播
+        println!("{:<10} {:<12.4} {:<12}", step + 1, loss, "-");
     }
 
+    println!("{}", "-".repeat(40));
     println!("\n训练演示完成！");
-    println!("注意：完整训练需要实现反向传播系统。\n");
+    println!("注：当前实现支持输出层（output_projection）的梯度更新。");
+    println!("    完整的反向传播需要实现所有层的梯度计算和参数更新。\n");
 }
 
 /// 其他演示功能（注释掉）
@@ -211,4 +231,65 @@ fn demo_gqa() {
 
     println!("GQA 输出形状：{:?}", output.shape());
     println!("GQA 参数量更少，适合长序列");
+}
+
+/// 演示文本生成/推理
+fn demo_inference() {
+    println!("=== 演示 4: 文本生成/推理 ===\n");
+
+    // 创建小型模型用于推理演示
+    let config = TransformerConfig::decoder_only(
+        100,   // 小词汇表
+        64,    // 小 embed_dim
+        4,     // 少头数
+    )
+    .with_layers(0, 2)
+    .with_rmsnorm(true)
+    .with_rope(false);
+
+    let model = TransformerModel::new(config);
+    println!("创建推理模型，参数量：{}", model.num_parameters());
+
+    // 创建文本生成器
+    let _generator = TextGenerator::from_model(model.clone());
+    println!("文本生成器创建完成\n");
+
+    // 创建测试输入（prompt）
+    let batch_size = 1;
+    let prompt_len = 5;
+    let prompt_ids = Tensor::from_vec(
+        vec![1.0, 2.0, 3.0, 4.0, 5.0],  // 简化的 token IDs
+        Dtype::F32,
+    ).reshape(vec![batch_size, prompt_len]);
+
+    println!("输入 prompt (token IDs): [1, 2, 3, 4, 5]");
+    println!("prompt 长度：{}", prompt_len);
+
+    // 贪婪解码
+    println!("\n--- 贪婪解码 (temperature=0) ---");
+    let greedy_config = GenerationConfig::greedy()
+        .with_max_length(10);
+    let greedy_generator = TextGenerator::new(model.clone(), greedy_config);
+    let greedy_output = greedy_generator.generate(&prompt_ids);
+    println!("贪婪解码输出形状：{:?}", greedy_output.shape());
+
+    // 随机采样
+    println!("\n--- 随机采样 (temperature=0.8) ---");
+    let sampling_config = GenerationConfig::sampling(0.8)
+        .with_max_length(10);
+    let sampling_generator = TextGenerator::new(model.clone(), sampling_config);
+    let sampling_output = sampling_generator.generate(&prompt_ids);
+    println!("随机采样输出形状：{:?}", sampling_output.shape());
+
+    // Top-k 采样
+    println!("\n--- Top-k 采样 (k=10, temperature=1.0) ---");
+    let topk_config = GenerationConfig::top_k(10, 1.0)
+        .with_max_length(10);
+    let topk_generator = TextGenerator::new(model, topk_config);
+    let topk_output = topk_generator.generate(&prompt_ids);
+    println!("Top-k 采样输出形状：{:?}", topk_output.shape());
+
+    println!("\n推理演示完成！");
+    println!("注：实际文本生成需要配合 tokenizer 将 token IDs 转换为文本。");
+    println!("    当前演示使用简化的 token ID 序列。");
 }

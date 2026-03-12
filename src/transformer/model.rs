@@ -141,48 +141,59 @@ impl TransformerConfig {
 }
 
 /// Transformer 模型构建器
+#[derive(Debug)]
+#[allow(dead_code)]
 pub struct TransformerBuilder {
     config: TransformerConfig,
 }
 
+#[allow(dead_code)]
 impl TransformerBuilder {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self {
             config: TransformerConfig::new(32000, 512, 8),
         }
     }
 
+    #[allow(dead_code)]
     pub fn config(mut self, config: TransformerConfig) -> Self {
         self.config = config;
         self
     }
 
+    #[allow(dead_code)]
     pub fn vocab_size(mut self, vocab_size: usize) -> Self {
         self.config.vocab_size = vocab_size;
         self
     }
 
+    #[allow(dead_code)]
     pub fn embed_dim(mut self, embed_dim: usize) -> Self {
         self.config.embed_dim = embed_dim;
         self
     }
 
+    #[allow(dead_code)]
     pub fn num_heads(mut self, num_heads: usize) -> Self {
         self.config.num_heads = num_heads;
         self
     }
 
+    #[allow(dead_code)]
     pub fn num_layers(mut self, layers: usize) -> Self {
         self.config.num_encoder_layers = layers;
         self.config.num_decoder_layers = layers;
         self
     }
 
+    #[allow(dead_code)]
     pub fn model_type(mut self, model_type: ModelType) -> Self {
         self.config.model_type = model_type;
         self
     }
 
+    #[allow(dead_code)]
     pub fn build(self) -> TransformerModel {
         TransformerModel::new(self.config)
     }
@@ -223,6 +234,7 @@ pub struct TransformerModel {
 
 /// RoPE 结构（简化版）
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct RoPE {
     dim: usize,
     max_seq_len: usize,
@@ -591,6 +603,114 @@ impl TransformerModel {
 
         Tensor {
             data: ndarray::ArrayD::from_shape_vec(vec![seq_len, seq_len], mask).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+        }
+    }
+
+    /// 生成下一步的 token（用于推理）
+    ///
+    /// # 参数
+    /// * `input_ids` - 输入 token IDs，形状 (batch, seq_len)
+    /// * `temperature` - 温度参数，控制随机性（>1 更随机，<1 更确定）
+    ///
+    /// # 返回
+    /// 生成的 token IDs，形状 (batch, 1)
+    pub fn generate_next_token(&self, input_ids: &Tensor, temperature: f32) -> Tensor {
+        let seq_len = input_ids.shape()[1];
+        let causal_mask = self.create_causal_mask(seq_len);
+
+        // 前向传播
+        let logits = self.forward(input_ids, None, Some(&causal_mask));
+
+        // 获取最后一个位置的 logits
+        let batch_size = input_ids.shape()[0];
+        let vocab_size = self.config.vocab_size;
+
+        let mut next_tokens = Vec::with_capacity(batch_size);
+
+        for b in 0..batch_size {
+            // 获取最后一个位置的 logits
+            let mut token_logits = Vec::with_capacity(vocab_size);
+            for v in 0..vocab_size {
+                token_logits.push(logits.data[[b, seq_len - 1, v]] / temperature);
+            }
+
+            // 应用 softmax
+            let max_logit = token_logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let exp_sum: f32 = token_logits.iter().map(|&l| (l - max_logit).exp()).sum();
+
+            let probs: Vec<f32> = token_logits
+                .iter()
+                .map(|&l| (l - max_logit).exp() / exp_sum)
+                .collect();
+
+            // 采样下一个 token
+            let next_token = self.sample_from_probs(&probs);
+            next_tokens.push(next_token as f32);
+        }
+
+        Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![batch_size, 1], next_tokens).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+        }
+    }
+
+    /// 从概率分布中采样
+    fn sample_from_probs(&self, probs: &[f32]) -> usize {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+
+        // 使用轮盘赌采样
+        let rand_val = rng.gen::<f32>();
+        let mut cumsum = 0.0;
+
+        for (i, &p) in probs.iter().enumerate() {
+            cumsum += p;
+            if cumsum >= rand_val {
+                return i;
+            }
+        }
+
+        //  fallback to last token
+        probs.len() - 1
+    }
+
+    /// 贪婪解码生成下一个 token
+    pub fn generate_greedy(&self, input_ids: &Tensor) -> Tensor {
+        let seq_len = input_ids.shape()[1];
+        let causal_mask = self.create_causal_mask(seq_len);
+
+        // 前向传播
+        let logits = self.forward(input_ids, None, Some(&causal_mask));
+
+        // 获取最后一个位置的 logits
+        let batch_size = input_ids.shape()[0];
+        let vocab_size = self.config.vocab_size;
+
+        let mut next_tokens = Vec::with_capacity(batch_size);
+
+        for b in 0..batch_size {
+            // 找到最大概率的 token
+            let mut max_idx = 0;
+            let mut max_val = f32::NEG_INFINITY;
+
+            for v in 0..vocab_size {
+                let logit = logits.data[[b, seq_len - 1, v]];
+                if logit > max_val {
+                    max_val = logit;
+                    max_idx = v;
+                }
+            }
+
+            next_tokens.push(max_idx as f32);
+        }
+
+        Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![batch_size, 1], next_tokens).unwrap(),
             dtype: Dtype::F32,
             requires_grad: false,
             grad: None,

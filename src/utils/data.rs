@@ -85,7 +85,7 @@ impl DataLoader {
     }
 
     /// 获取迭代器
-    pub fn iter(&self) -> BatchIterator {
+    pub fn iter(&self) -> BatchIterator<'_> {
         BatchIterator::new(&self.inputs, &self.targets, self.batch_size, self.shuffle)
     }
 }
@@ -188,11 +188,13 @@ pub trait Tokenizer {
 
 /// 简单字符级 Tokenizer
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct CharTokenizer {
     pub char_to_idx: std::collections::HashMap<char, usize>,
     pub idx_to_char: Vec<char>,
 }
 
+#[allow(dead_code)]
 impl CharTokenizer {
     pub fn new(texts: &[&str]) -> Self {
         let mut chars: std::collections::HashSet<char> = std::collections::HashSet::new();

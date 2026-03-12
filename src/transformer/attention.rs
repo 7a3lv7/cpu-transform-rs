@@ -156,6 +156,7 @@ impl SelfAttention {
 /// Multi-Head Self-Attention 的简化版本（单头）
 /// 用于测试和验证
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct SimpleSelfAttention {
     embed_dim: usize,
     scale: f32,
@@ -163,16 +164,19 @@ pub struct SimpleSelfAttention {
 }
 
 impl SimpleSelfAttention {
+    #[allow(dead_code)]
     pub fn new(embed_dim: usize, causal: bool) -> Self {
         let scale = (embed_dim as f32).sqrt().recip();
         Self { embed_dim, scale, causal }
     }
 
+    #[allow(dead_code)]
     pub fn forward(&self, x: &Tensor, mask: Option<&Tensor>) -> Tensor {
         // 简单情况：Q = K = V = x
         self.forward_qkv(x, x, x, mask)
     }
 
+    #[allow(dead_code)]
     pub fn forward_qkv(&self, q: &Tensor, k: &Tensor, v: &Tensor, mask: Option<&Tensor>) -> Tensor {
         let attention = SelfAttention::new(self.embed_dim, self.causal);
         attention.forward(q, k, v, mask)

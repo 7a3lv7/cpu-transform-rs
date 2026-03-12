@@ -13,6 +13,9 @@ pub trait ActivationFunctions {
     /// GELU: x * Φ(x) - Gaussian Error Linear Unit
     fn gelu(&self) -> Self;
 
+    /// 近似 GELU: 使用快速近似公式
+    fn gelu_approx(&self) -> Self;
+
     /// Sigmoid: 1 / (1 + exp(-x))
     fn sigmoid(&self) -> Self;
 
@@ -24,6 +27,21 @@ pub trait ActivationFunctions {
 
     /// Swish: x * sigmoid(x)
     fn swish(&self) -> Self;
+
+    /// Leaky ReLU: max(αx, x)
+    fn leaky_relu(&self, alpha: f32) -> Self;
+
+    /// ELU: Exponential Linear Unit
+    fn elu(&self, alpha: f32) -> Self;
+
+    /// SELU: Scaled ELU
+    fn selu(&self) -> Self;
+
+    /// Softplus: ln(1 + exp(x))
+    fn softplus(&self) -> Self;
+
+    /// Mish: x * tanh(softplus(x))
+    fn mish(&self) -> Self;
 }
 
 impl ActivationFunctions for Tensor {
@@ -38,6 +56,23 @@ impl ActivationFunctions for Tensor {
             let x3 = x * x * x;
             let tanh_arg = sqrt_2_pi * (x + 0.044715 * x3);
             0.5 * x * (1.0 + tanh_arg.tanh())
+        })
+    }
+
+    fn gelu_approx(&self) -> Self {
+        // 更快但稍不准确的 GELU 近似
+        // GELU(x) ≈ 0.5 * x * (1 + tanh(sqrt(2/π) * (x + 0.044715 * x^3)))
+        self.map_data(|x| {
+            if x < -3.0 {
+                0.0
+            } else if x > 3.0 {
+                x
+            } else {
+                let sqrt_2_pi = (2.0 / PI).sqrt();
+                let x3 = x * x * x;
+                let tanh_arg = sqrt_2_pi * (x + 0.044715 * x3);
+                0.5 * x * (1.0 + tanh_arg.tanh())
+            }
         })
     }
 
@@ -110,6 +145,39 @@ impl ActivationFunctions for Tensor {
     fn swish(&self) -> Self {
         let sigmoid = self.sigmoid();
         self * &sigmoid
+    }
+
+    fn leaky_relu(&self, alpha: f32) -> Self {
+        self.map_data(|x| if x < 0.0 { alpha * x } else { x })
+    }
+
+    fn elu(&self, alpha: f32) -> Self {
+        self.map_data(|x| if x >= 0.0 { x } else { alpha * (x.exp() - 1.0) })
+    }
+
+    fn selu(&self) -> Self {
+        // SELU 参数
+        let scale = 1.0507009873554804934193349852946;
+        let alpha = 1.6732632423543772848170429916717;
+        self.map_data(|x| if x >= 0.0 { scale * x } else { scale * alpha * (x.exp() - 1.0) })
+    }
+
+    fn softplus(&self) -> Self {
+        // 数值稳定的 softplus: max(x, 0) + ln(1 + exp(-|x|))
+        self.map_data(|x| {
+            if x > 20.0 {
+                x
+            } else {
+                x.max(0.0) + (1.0 + (-x.abs()).exp()).ln()
+            }
+        })
+    }
+
+    fn mish(&self) -> Self {
+        // Mish: x * tanh(softplus(x))
+        let softplus = self.softplus();
+        let tanh_softplus = softplus.map_data(|x| x.tanh());
+        self * &tanh_softplus
     }
 }
 

@@ -53,30 +53,44 @@ impl Optimizer for SGD {
 
             // 权重衰减
             if self.weight_decay > 0.0 {
-                let decay = param.map_data(|x| x * self.weight_decay);
-                // 这里需要正确实现梯度衰减
+                if let Some(param_data) = param.as_slice_mut() {
+                    for x in param_data.iter_mut() {
+                        *x *= 1.0 - self.weight_decay;
+                    }
+                }
             }
 
             // 动量
             if self.momentum > 0.0 {
-                let param_id = param.data.as_slice().unwrap().as_ptr() as usize;
+                let param_id = param.as_slice().unwrap().as_ptr() as usize;
 
                 let velocity = self.velocities.entry(param_id).or_insert_with(|| {
                     Tensor::zeros(param.shape(), param.dtype)
                 });
 
                 // v = momentum * v + grad
-                let new_velocity = &*velocity * self.momentum + grad.clone();
-                *velocity = new_velocity;
+                {
+                    let vel_data = velocity.as_slice_mut().unwrap();
+                    let grad_data = grad.as_slice().unwrap();
+                    for (v, g) in vel_data.iter_mut().zip(grad_data.iter()) {
+                        *v = self.momentum * *v + *g;
+                    }
+                }
 
                 // param -= lr * v
-                for j in 0..param.data.len() {
-                    param.data[j] -= self.lr * velocity.data[j];
+                {
+                    let param_data = param.as_slice_mut().unwrap();
+                    let vel_data = velocity.as_slice().unwrap();
+                    for (p, v) in param_data.iter_mut().zip(vel_data.iter()) {
+                        *p -= self.lr * *v;
+                    }
                 }
             } else {
                 // 简单 SGD
-                for j in 0..param.data.len() {
-                    param.data[j] -= self.lr * grad.data[j];
+                let param_data = param.as_slice_mut().unwrap();
+                let grad_data = grad.as_slice().unwrap();
+                for (p, g) in param_data.iter_mut().zip(grad_data.iter()) {
+                    *p -= self.lr * *g;
                 }
             }
         }
@@ -145,7 +159,7 @@ impl Optimizer for Adam {
             }
 
             let grad = grads[i];
-            let param_id = param.data.as_slice().unwrap().as_ptr() as usize;
+            let param_id = param.as_slice().unwrap().as_ptr() as usize;
 
             // 初始化状态
             let exp_avg = self.exp_avg.entry(param_id).or_insert_with(|| {
@@ -155,21 +169,27 @@ impl Optimizer for Adam {
                 Tensor::zeros(param.shape(), param.dtype)
             });
 
+            // 使用可变切片访问数据
+            let param_data = param.as_slice_mut().unwrap();
+            let grad_data = grad.as_slice().unwrap();
+            let exp_avg_data = exp_avg.as_slice_mut().unwrap();
+            let exp_avg_sq_data = exp_avg_sq.as_slice_mut().unwrap();
+
             // 更新有偏一阶矩估计
-            for j in 0..param.data.len() {
-                exp_avg.data[j] = beta1 * exp_avg.data[j] + (1.0 - beta1) * grad.data[j];
+            for j in 0..param_data.len() {
+                exp_avg_data[j] = beta1 * exp_avg_data[j] + (1.0 - beta1) * grad_data[j];
             }
 
             // 更新有偏二阶矩估计
-            for j in 0..param.data.len() {
-                exp_avg_sq.data[j] = beta2 * exp_avg_sq.data[j] + (1.0 - beta2) * grad.data[j] * grad.data[j];
+            for j in 0..param_data.len() {
+                exp_avg_sq_data[j] = beta2 * exp_avg_sq_data[j] + (1.0 - beta2) * grad_data[j] * grad_data[j];
             }
 
             // 更新参数
-            for j in 0..param.data.len() {
-                let denom = (exp_avg_sq.data[j].sqrt() / bias_correction2.sqrt()) + self.eps;
+            for j in 0..param_data.len() {
+                let denom = (exp_avg_sq_data[j].sqrt() / bias_correction2.sqrt()) + self.eps;
                 let step_size = self.lr / bias_correction1;
-                param.data[j] -= step_size * exp_avg.data[j] / denom;
+                param_data[j] -= step_size * exp_avg_data[j] / denom;
             }
         }
     }
@@ -237,7 +257,7 @@ impl Optimizer for AdamW {
             }
 
             let grad = grads[i];
-            let param_id = param.data.as_slice().unwrap().as_ptr() as usize;
+            let param_id = param.as_slice().unwrap().as_ptr() as usize;
 
             // 初始化状态
             let exp_avg = self.exp_avg.entry(param_id).or_insert_with(|| {
@@ -247,28 +267,34 @@ impl Optimizer for AdamW {
                 Tensor::zeros(param.shape(), param.dtype)
             });
 
+            // 使用可变切片访问数据
+            let param_data = param.as_slice_mut().unwrap();
+            let grad_data = grad.as_slice().unwrap();
+            let exp_avg_data = exp_avg.as_slice_mut().unwrap();
+            let exp_avg_sq_data = exp_avg_sq.as_slice_mut().unwrap();
+
             // 更新有偏一阶矩估计
-            for j in 0..param.data.len() {
-                exp_avg.data[j] = beta1 * exp_avg.data[j] + (1.0 - beta1) * grad.data[j];
+            for j in 0..param_data.len() {
+                exp_avg_data[j] = beta1 * exp_avg_data[j] + (1.0 - beta1) * grad_data[j];
             }
 
             // 更新有偏二阶矩估计
-            for j in 0..param.data.len() {
-                exp_avg_sq.data[j] = beta2 * exp_avg_sq.data[j] + (1.0 - beta2) * grad.data[j] * grad.data[j];
+            for j in 0..param_data.len() {
+                exp_avg_sq_data[j] = beta2 * exp_avg_sq_data[j] + (1.0 - beta2) * grad_data[j] * grad_data[j];
             }
 
             // 更新参数（解耦权重衰减）
-            for j in 0..param.data.len() {
-                let denom = (exp_avg_sq.data[j].sqrt() / bias_correction2.sqrt()) + self.eps;
+            for j in 0..param_data.len() {
+                let denom = (exp_avg_sq_data[j].sqrt() / bias_correction2.sqrt()) + self.eps;
                 let step_size = self.lr / bias_correction1;
 
                 // Adam 更新
-                let adam_update = step_size * exp_avg.data[j] / denom;
+                let adam_update = step_size * exp_avg_data[j] / denom;
 
                 // 权重衰减（直接应用到参数）
-                let wd_update = self.lr * self.weight_decay * param.data[j];
+                let wd_update = self.lr * self.weight_decay * param_data[j];
 
-                param.data[j] -= adam_update + wd_update;
+                param_data[j] -= adam_update + wd_update;
             }
         }
     }
@@ -350,6 +376,7 @@ mod tests {
         use crate::tensor::Dtype;
         let mut opt = Adam::default_params(0.001);
         let mut param = Tensor::from_vec(vec![1.0, 2.0, 3.0], Dtype::F32);
+        param.requires_grad = true;
         param.zero_grad();
 
         let mut params = [&mut param];

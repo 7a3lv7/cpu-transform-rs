@@ -1,8 +1,10 @@
 //! 激活函数模块
 
-use crate::tensor::{Dtype, Tensor};
+use crate::tensor::Tensor;
 use crate::tensor::ActivationFunctions;
-use std::f32::consts::PI;
+
+#[cfg(test)]
+use crate::tensor::Dtype;
 
 /// 激活函数类型
 #[derive(Debug, Clone, Copy)]
@@ -13,6 +15,12 @@ pub enum ActivationType {
     Tanh,
     Swish,
     SiLU,
+    LeakyReLU,
+    ELU,
+    SELU,
+    Softplus,
+    Mish,
+    GELUApprox,
 }
 
 /// 激活函数层
@@ -37,6 +45,11 @@ impl Activation {
         Self::new(ActivationType::GELU)
     }
 
+    /// 近似 GELU (用于快速推理)
+    pub fn gelu_approx() -> Self {
+        Self::new(ActivationType::GELUApprox)
+    }
+
     /// Sigmoid
     pub fn sigmoid() -> Self {
         Self::new(ActivationType::Sigmoid)
@@ -57,20 +70,52 @@ impl Activation {
         Self::new(ActivationType::SiLU)
     }
 
+    /// Leaky ReLU
+    pub fn leaky_relu() -> Self {
+        Self::new(ActivationType::LeakyReLU)
+    }
+
+    /// ELU
+    pub fn elu() -> Self {
+        Self::new(ActivationType::ELU)
+    }
+
+    /// SELU
+    pub fn selu() -> Self {
+        Self::new(ActivationType::SELU)
+    }
+
+    /// Softplus
+    pub fn softplus() -> Self {
+        Self::new(ActivationType::Softplus)
+    }
+
+    /// Mish
+    pub fn mish() -> Self {
+        Self::new(ActivationType::Mish)
+    }
+
     /// 前向传播
     pub fn forward(&self, x: &Tensor) -> Tensor {
         match self.kind {
             ActivationType::ReLU => x.relu(),
             ActivationType::GELU => x.gelu(),
+            ActivationType::GELUApprox => x.gelu_approx(),
             ActivationType::Sigmoid => x.sigmoid(),
             ActivationType::Tanh => x.tanh(),
             ActivationType::Swish | ActivationType::SiLU => x.swish(),
+            ActivationType::LeakyReLU => x.leaky_relu(0.01),
+            ActivationType::ELU => x.elu(1.0),
+            ActivationType::SELU => x.selu(),
+            ActivationType::Softplus => x.softplus(),
+            ActivationType::Mish => x.mish(),
         }
     }
 }
 
 /// SwiGLU (Swish Gated Linear Unit) - LLaMA 使用
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct SwiGLU {
     /// 隐藏层维度
     pub hidden_dim: usize,
@@ -78,11 +123,13 @@ pub struct SwiGLU {
 
 impl SwiGLU {
     /// 创建 SwiGLU
+    #[allow(dead_code)]
     pub fn new(hidden_dim: usize) -> Self {
         Self { hidden_dim }
     }
 
     /// 前向传播
+    #[allow(dead_code)]
     pub fn forward(&self, gate: &Tensor, value: &Tensor) -> Tensor {
         let swish = gate.swish();
         &swish * value
@@ -92,6 +139,7 @@ impl SwiGLU {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use approx::assert_relative_eq;
 
     #[test]
     fn test_relu_activation() {
@@ -152,5 +200,54 @@ mod tests {
         for i in 0..4 {
             assert_eq!(output.data[i], swish_gate.data[i] * value.data[i]);
         }
+    }
+
+    #[test]
+    fn test_leaky_relu() {
+        let leaky = Activation::leaky_relu();
+        let x = Tensor::from_vec(vec![-2.0, -1.0, 0.0, 1.0, 2.0], Dtype::F32);
+        let output = leaky.forward(&x);
+
+        assert_relative_eq!(output.data[0], -0.02, epsilon = 1e-5);
+        assert_relative_eq!(output.data[1], -0.01, epsilon = 1e-5);
+        assert_eq!(output.data[2], 0.0);
+        assert_eq!(output.data[3], 1.0);
+        assert_eq!(output.data[4], 2.0);
+    }
+
+    #[test]
+    fn test_elu() {
+        let elu = Activation::elu();
+        let x = Tensor::from_vec(vec![-1.0, 0.0, 1.0], Dtype::F32);
+        let output = elu.forward(&x);
+
+        // ELU(-1) = alpha * (exp(-1) - 1) ≈ -0.632
+        assert!(output.data[0] < -0.6 && output.data[0] > -0.7);
+        assert_eq!(output.data[1], 0.0);
+        assert_eq!(output.data[2], 1.0);
+    }
+
+    #[test]
+    fn test_selu() {
+        let selu = Activation::selu();
+        let x = Tensor::from_vec(vec![-1.0, 0.0, 1.0], Dtype::F32);
+        let output = selu.forward(&x);
+
+        // SELU 应该产生自归一化效果
+        assert!(output.data[0] < 0.0);
+        assert_eq!(output.data[1], 0.0);
+        assert!(output.data[2] > 1.0);
+    }
+
+    #[test]
+    fn test_mish() {
+        let mish = Activation::mish();
+        let x = Tensor::from_vec(vec![-1.0, 0.0, 1.0], Dtype::F32);
+        let output = mish.forward(&x);
+
+        // Mish 是平滑的非单调函数
+        assert!(output.data[0] < 0.0);
+        assert_eq!(output.data[1], 0.0);
+        assert!(output.data[2] > 0.0);
     }
 }

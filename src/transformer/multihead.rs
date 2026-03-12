@@ -122,7 +122,7 @@ impl MultiHeadAttention {
     /// 输出张量，形状 (batch, seq_len, embed_dim)
     pub fn forward(&self, x: &Tensor, mask: Option<&Tensor>) -> Tensor {
         let shape = x.shape();
-        let (batch, seq_len, _) = (shape[0], shape[1], shape[2]);
+        let (_batch, _seq_len, _) = (shape[0], shape[1], shape[2]);
 
         // 1. 线性投影
         let q = self.wq.forward(x); // (batch, seq_len, embed_dim)

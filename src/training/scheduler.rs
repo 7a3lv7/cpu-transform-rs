@@ -1,7 +1,5 @@
 //! 学习率调度器
 
-use crate::tensor::Tensor;
-
 /// 学习率调度器 trait
 pub trait LRScheduler {
     /// 获取当前学习率

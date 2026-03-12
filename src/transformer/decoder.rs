@@ -2,7 +2,7 @@
 
 use crate::tensor::{Dtype, Tensor};
 use crate::ActivationFunctions;
-use crate::nn::{Linear, LayerNorm, RMSNorm};
+use crate::nn::{Linear, RMSNorm};
 use crate::transformer::MultiHeadAttention;
 
 /// Decoder 层配置

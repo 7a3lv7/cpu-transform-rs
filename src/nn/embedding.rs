@@ -132,6 +132,7 @@ impl Embedding {
 
 /// 位置编码（正弦/余弦）
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct PositionalEncoding {
     /// 最大序列长度
     pub max_len: usize,
@@ -142,8 +143,8 @@ pub struct PositionalEncoding {
 }
 
 impl PositionalEncoding {
-    /// 创建位置编码
-    pub fn new(max_len: usize, dim: usize, dropout: f32) -> Self {
+    #[allow(dead_code)]
+    pub fn new(max_len: usize, dim: usize, _dropout: f32) -> Self {
         let encoding = Tensor::positional_encoding(max_len, dim, Dtype::F32);
 
         Self {
@@ -153,13 +154,14 @@ impl PositionalEncoding {
         }
     }
 
-    /// 获取指定长度的位置编码
+    #[allow(dead_code)]
     pub fn get(&self, seq_len: usize) -> Tensor {
         assert!(seq_len <= self.max_len, "seq_len exceeds max_len");
         self.encoding.slice(&[0..seq_len, 0..self.dim])
     }
 
     /// 前向传播：嵌入 + 位置编码
+    #[allow(dead_code)]
     pub fn forward(&self, embed: &Tensor) -> Tensor {
         let shape = embed.shape();
         let seq_len = if shape.len() == 2 { shape[0] } else { shape[1] };
@@ -188,6 +190,7 @@ impl PositionalEncoding {
 
 /// RoPE (Rotary Positional Embedding)
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct RotaryEmbedding {
     dim: usize,
     max_freq: f32,
@@ -199,6 +202,7 @@ pub struct RotaryEmbedding {
 
 impl RotaryEmbedding {
     /// 创建 RoPE
+    #[allow(dead_code)]
     pub fn new(dim: usize, max_seq_len: usize, max_freq: f32) -> Self {
         // 计算逆频率：10000^(-2i/d)
         let inv_freq: Vec<f32> = (0..dim)
@@ -230,7 +234,7 @@ impl RotaryEmbedding {
         }
     }
 
-    /// 应用 RoPE
+    #[allow(dead_code)]
     pub fn forward(&self, x: &Tensor) -> Tensor {
         let shape = x.shape();
 
@@ -283,7 +287,7 @@ impl RotaryEmbedding {
         }
     }
 
-    /// 创建用于 GQA 的 RoPE（key/value head 数不同）
+    #[allow(dead_code)]
     pub fn new_for_gqa(dim: usize, max_seq_len: usize, max_freq: f32) -> Self {
         Self::new(dim, max_seq_len, max_freq)
     }

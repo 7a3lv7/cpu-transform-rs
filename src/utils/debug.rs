@@ -1,6 +1,6 @@
 //! 调试工具
 
-use crate::tensor::{Tensor, LinearAlgebra, TensorOps};
+use crate::tensor::{Tensor, LinearAlgebra};
 
 /// 打印 Tensor 信息
 pub fn print_tensor(tensor: &Tensor, name: &str) {
@@ -51,6 +51,7 @@ pub fn check_nan(tensor: &Tensor, name: &str) -> bool {
 }
 
 /// 检查梯度爆炸
+#[allow(dead_code)]
 pub fn check_grad_norm(grad: &Tensor, threshold: f32) -> bool {
     let norm = grad.norm(2.0);
     if norm > threshold {
@@ -61,11 +62,13 @@ pub fn check_grad_norm(grad: &Tensor, threshold: f32) -> bool {
 }
 
 /// 计算 Tensor 的 L2 范数
+#[allow(dead_code)]
 pub fn tensor_norm(tensor: &Tensor) -> f32 {
     tensor.norm(2.0)
 }
 
 /// 比较两个 Tensor
+#[allow(dead_code)]
 pub fn compare_tensors(a: &Tensor, b: &Tensor, name: &str) -> bool {
     assert_eq!(a.shape(), b.shape(), "{} shape mismatch", name);
 
@@ -88,6 +91,7 @@ pub fn compare_tensors(a: &Tensor, b: &Tensor, name: &str) -> bool {
 }
 
 /// 打印注意力权重（用于可视化）
+#[allow(dead_code)]
 pub fn print_attention_weights(weights: &Tensor, seq_len: usize) {
     println!("=== Attention Weights ({}x{}) ===", seq_len, seq_len);
 
@@ -111,6 +115,7 @@ pub fn print_attention_weights(weights: &Tensor, seq_len: usize) {
 }
 
 /// 训练进度条
+#[allow(dead_code)]
 pub struct TrainingProgress {
     pub epoch: usize,
     pub total_epochs: usize,
@@ -120,6 +125,7 @@ pub struct TrainingProgress {
 }
 
 impl TrainingProgress {
+    #[allow(dead_code)]
     pub fn print(&self) {
         let progress = self.step as f32 / self.total_steps as f32;
         let bar_width = 30;
@@ -149,6 +155,7 @@ impl TrainingProgress {
 }
 
 /// 格式化字节大小
+#[allow(dead_code)]
 pub fn format_bytes(bytes: usize) -> String {
     const KB: usize = 1024;
     const MB: usize = KB * 1024;
@@ -166,11 +173,13 @@ pub fn format_bytes(bytes: usize) -> String {
 }
 
 /// 计算模型大小（字节）
+#[allow(dead_code)]
 pub fn model_size_bytes(num_params: usize, dtype_size: usize) -> usize {
     num_params * dtype_size
 }
 
 /// 打印模型大小
+#[allow(dead_code)]
 pub fn print_model_size(num_params: usize) {
     let f32_size = model_size_bytes(num_params, 4);
     let f16_size = model_size_bytes(num_params, 2);
@@ -181,6 +190,7 @@ pub fn print_model_size(num_params: usize) {
 }
 
 /// 格式化数字（添加逗号分隔）
+#[allow(dead_code)]
 pub fn format_number(n: usize) -> String {
     let s = n.to_string();
     let mut result = String::new();

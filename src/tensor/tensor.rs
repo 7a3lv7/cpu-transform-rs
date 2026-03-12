@@ -1,6 +1,6 @@
 //! Tensor 结构体定义
 //!
-//! 支持 n 维数组，f32/f16 数据类型
+//! 支持 n 维数组，f32/f16 数据类型，包含反向传播支持
 
 use ndarray::ArrayD;
 use std::ops::{Add, Sub, Mul, Div, Neg};
@@ -16,6 +16,7 @@ pub enum Dtype {
 /// Tensor 结构体
 ///
 /// 使用 ndarray 的 ArrayD 存储数据，支持动态维度
+/// 反向传播通过手动计算梯度实现
 #[derive(Debug, Clone)]
 pub struct Tensor {
     /// 数据
@@ -63,6 +64,17 @@ impl Tensor {
         }
     }
 
+    /// 创建需要梯度的参数 Tensor
+    pub fn param(data: ArrayD<f32>, dtype: Dtype) -> Self {
+        let dim = data.len();
+        Self {
+            data: data.clone(),
+            dtype,
+            requires_grad: true,
+            grad: Some(ArrayD::zeros(vec![dim])),
+        }
+    }
+
     /// 创建零 Tensor
     pub fn zeros(shape: Vec<usize>, dtype: Dtype) -> Self {
         Self {
@@ -97,7 +109,7 @@ impl Tensor {
     /// 创建随机初始化的 Tensor（Xavier 初始化）
     pub fn xavier(shape: Vec<usize>, dtype: Dtype) -> Self {
         use rand::Rng;
-        use rand_distr::{Distribution, StandardNormal};
+        use rand_distr::StandardNormal;
 
         let fan_in: usize = shape.iter().take(shape.len() - 1).product();
         let fan_out: usize = shape[shape.len() - 1];
@@ -118,10 +130,35 @@ impl Tensor {
         }
     }
 
+    /// 创建参数 Tensor（Xavier 初始化，需要梯度）
+    pub fn xavier_param(shape: Vec<usize>, dtype: Dtype) -> Self {
+        use rand::Rng;
+        use rand_distr::StandardNormal;
+
+        let fan_in: usize = shape.iter().take(shape.len() - 1).product();
+        let fan_out: usize = shape[shape.len() - 1];
+        let std = (2.0 / (fan_in + fan_out) as f32).sqrt();
+
+        let mut rng = rand::thread_rng();
+        let normal = StandardNormal;
+
+        let data: Vec<f32> = (0..shape.iter().product::<usize>())
+            .map(|_| rng.sample::<f32, _>(normal) * std)
+            .collect();
+
+        let dim = data.len();
+        Self {
+            data: ArrayD::from_shape_vec(shape.clone(), data).unwrap(),
+            dtype,
+            requires_grad: true,
+            grad: Some(ArrayD::zeros(vec![dim])),
+        }
+    }
+
     /// 创建随机初始化的 Tensor（Kaiming 初始化）
     pub fn kaiming(shape: Vec<usize>, dtype: Dtype) -> Self {
         use rand::Rng;
-        use rand_distr::{Distribution, StandardNormal};
+        use rand_distr::StandardNormal;
 
         let fan_in: usize = shape.iter().take(shape.len() - 1).product();
         let std = (2.0 / fan_in as f32).sqrt();
@@ -131,6 +168,50 @@ impl Tensor {
 
         let data: Vec<f32> = (0..shape.iter().product::<usize>())
             .map(|_| rng.sample::<f32, _>(normal) * std)
+            .collect();
+
+        Self {
+            data: ArrayD::from_shape_vec(shape.clone(), data).unwrap(),
+            dtype,
+            requires_grad: false,
+            grad: None,
+        }
+    }
+
+    /// 创建参数 Tensor（Kaiming 初始化，需要梯度）
+    pub fn kaiming_param(shape: Vec<usize>, dtype: Dtype) -> Self {
+        use rand::Rng;
+        use rand_distr::StandardNormal;
+
+        let fan_in: usize = shape.iter().take(shape.len() - 1).product();
+        let std = (2.0 / fan_in as f32).sqrt();
+
+        let mut rng = rand::thread_rng();
+        let normal = StandardNormal;
+
+        let data: Vec<f32> = (0..shape.iter().product::<usize>())
+            .map(|_| rng.sample::<f32, _>(normal) * std)
+            .collect();
+
+        let dim = data.len();
+        Self {
+            data: ArrayD::from_shape_vec(shape.clone(), data).unwrap(),
+            dtype,
+            requires_grad: true,
+            grad: Some(ArrayD::zeros(vec![dim])),
+        }
+    }
+
+    /// 创建标准正态分布随机 Tensor
+    pub fn randn(shape: Vec<usize>, mean: f32, std: f32, dtype: Dtype) -> Self {
+        use rand::Rng;
+        use rand_distr::StandardNormal;
+
+        let mut rng = rand::thread_rng();
+        let normal = StandardNormal;
+
+        let data: Vec<f32> = (0..shape.iter().product::<usize>())
+            .map(|_| rng.sample::<f32, _>(normal) * std + mean)
             .collect();
 
         Self {
@@ -229,7 +310,9 @@ impl Tensor {
 
     /// 清零梯度
     pub fn zero_grad(&mut self) {
-        self.grad = Some(ArrayD::zeros(self.data.clone().raw_dim()));
+        if self.requires_grad {
+            self.grad = Some(ArrayD::zeros(self.data.clone().raw_dim()));
+        }
     }
 
     /// 获取数据引用
@@ -242,7 +325,17 @@ impl Tensor {
         &mut self.data
     }
 
-    /// 克隆不含梯度的 Tensor
+    /// 获取数据切片（只读）
+    pub fn as_slice(&self) -> Option<&[f32]> {
+        self.data.as_slice()
+    }
+
+    /// 获取数据可变切片
+    pub fn as_slice_mut(&mut self) -> Option<&mut [f32]> {
+        self.data.as_slice_mut()
+    }
+
+    /// 克隆不含梯度的 Tensor（detach from computation graph）
     pub fn detach(&self) -> Self {
         Self {
             data: self.data.clone(),
@@ -326,6 +419,17 @@ impl Tensor {
         println!("Tensor '{}': shape={:?}, dtype={:?}, min={:.4}, max={:.4}",
                  name, self.shape(), self.dtype, self.min(), self.max());
         self
+    }
+
+    /// 累加梯度
+    pub fn accum_grad(&mut self, grad: &ArrayD<f32>) {
+        if self.requires_grad {
+            if let Some(ref mut stored_grad) = self.grad {
+                *stored_grad += grad;
+            } else {
+                self.grad = Some(grad.clone());
+            }
+        }
     }
 }
 

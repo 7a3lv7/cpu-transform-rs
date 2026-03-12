@@ -55,6 +55,7 @@ impl LinearAlgebra for Tensor {
 
 /// RoPE (Rotary Positional Embedding) 实现
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct RotaryEmbedding {
     dim: usize,
     cos_cache: Tensor,
