@@ -5,6 +5,7 @@
 use crate::tensor::Tensor;
 use crate::transformer::{TransformerModel, TransformerConfig};
 use crate::training::{Loss, CrossEntropyLoss, Optimizer};
+use crate::training::grad_utils::GradientClipper;
 
 /// 训练配置
 #[derive(Debug, Clone)]
@@ -13,7 +14,10 @@ pub struct TrainingConfig {
     pub seq_len: usize,
     pub learning_rate: f32,
     pub weight_decay: f32,
+    /// 梯度裁剪阈值（max_norm）
     pub gradient_clip: f32,
+    /// 是否启用梯度裁剪
+    pub use_gradient_clip: bool,
     pub warmup_steps: usize,
     pub total_steps: usize,
 }
@@ -26,6 +30,7 @@ impl Default for TrainingConfig {
             learning_rate: 3e-4,
             weight_decay: 0.1,
             gradient_clip: 1.0,
+            use_gradient_clip: true,
             warmup_steps: 1000,
             total_steps: 10000,
         }
@@ -157,46 +162,14 @@ impl Trainer {
             }
 
             // 梯度裁剪
-            let grad_norm = Self::compute_grad_norm(&params.iter().map(|p| &**p).collect::<Vec<_>>());
-            if grad_norm > self.config.gradient_clip {
-                Self::clip_gradients(&mut params, self.config.gradient_clip);
+            if self.config.use_gradient_clip {
+                let clipper = GradientClipper::new_norm(self.config.gradient_clip);
+                clipper.clip(&mut params);
             }
 
             // 优化器 step
             optimizer.step(&mut params, &grads);
         }
-    }
-
-    /// 计算梯度范数
-    pub fn compute_grad_norm(params: &[&Tensor]) -> f32 {
-        let mut total_norm_sq = 0.0;
-        for param in params {
-            if let Some(ref grad) = param.grad {
-                for &g in grad.iter() {
-                    total_norm_sq += g * g;
-                }
-            }
-        }
-        total_norm_sq.sqrt()
-    }
-
-    /// 梯度裁剪
-    pub fn clip_gradients(params: &mut [&mut Tensor], max_norm: f32) -> f32 {
-        let current_norm = Self::compute_grad_norm(
-            params.iter().map(|p| &**p).collect::<Vec<_>>().as_slice()
-        );
-
-        let clip_coef = max_norm / (current_norm + 1e-6);
-        if clip_coef < 1.0 {
-            for param in params {
-                if let Some(ref mut grad) = param.grad {
-                    for g in grad.iter_mut() {
-                        *g *= clip_coef;
-                    }
-                }
-            }
-        }
-        current_norm
     }
 
     /// 获取学习率（带 warmup）
@@ -286,31 +259,6 @@ pub mod grad_utils {
 
         (grad_weight, grad_bias, grad_input)
     }
-
-    /// 计算 Embedding 层的梯度
-    pub fn embedding_backward(
-        indices: &Tensor,
-        grad_output: &Tensor,
-        vocab_size: usize,
-        embed_dim: usize,
-    ) -> Tensor {
-        let mut grad_weight = vec![0.0_f32; vocab_size * embed_dim];
-
-        let shape = indices.shape();
-        let (batch, seq_len) = (shape[0], shape[1]);
-
-        for b in 0..batch {
-            for s in 0..seq_len {
-                let idx = indices.data[[b, s]] as usize;
-                for d in 0..embed_dim {
-                    grad_weight[idx * embed_dim + d] += grad_output.data[[b, s, d]];
-                }
-            }
-        }
-
-        Tensor::from_vec(grad_weight, grad_output.dtype)
-            .reshape(vec![vocab_size, embed_dim])
-    }
 }
 
 #[cfg(test)]
@@ -351,6 +299,7 @@ mod tests {
     fn test_gradient_clip() {
         use crate::tensor::Tensor;
         use crate::tensor::Dtype;
+        use crate::training::grad_utils::compute_grad_norm;
         use ndarray::ArrayD;
 
         let mut param = Tensor::from_vec(vec![1.0, 2.0, 3.0], Dtype::F32);
@@ -361,11 +310,16 @@ mod tests {
         grad_data[2] = 30.0;
         param.grad = Some(grad_data);
 
-        // 创建可变引用切片
+        // 使用 GradientClipper 进行裁剪
+        let clipper = GradientClipper::new_norm(1.0);
         let mut params = [&mut param];
-        let norm = Trainer::clip_gradients(&mut params, 1.0);
+        let norm = clipper.clip(&mut params);
 
         assert!(norm > 1.0); // 原始范数应该大于 1
+
+        // 验证裁剪后范数 <= 1
+        let clipped_norm = compute_grad_norm(&[&param]);
+        assert!(clipped_norm <= 1.0 + 1e-5);
     }
 
     #[test]

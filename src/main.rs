@@ -122,6 +122,7 @@ fn demo_training() {
         learning_rate: 0.001,
         weight_decay: 0.01,
         gradient_clip: 1.0,
+        use_gradient_clip: true,
         warmup_steps: 10,
         total_steps: 50,
     };

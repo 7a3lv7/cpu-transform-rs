@@ -272,16 +272,12 @@ mod tests {
         let lr1 = scheduler.get_lr(100);
 
         // warmup 阶段：逆平方根公式在早期是增长的
-        // step=1: factor * min(1, 1 * warmup^(-1.5)) = factor * warmup^(-1.5)
-        // 随着 step 增加，step * warmup^(-1.5) 也增加
         assert!(lr1 > lr0, "lr1={} should be > lr0={}", lr1, lr0);
 
         // 过了 warmup 后应该衰减
         scheduler.step(5000);
         let lr_decay = scheduler.get_lr(5000);
 
-        // 在 step=5000 时，warmup 已经结束，应该按 step^(-0.5) 衰减
-        // 5000 > 4000，所以应该在衰减阶段
         scheduler.step(10000);
         let lr_later = scheduler.get_lr(10000);
         assert!(lr_later < lr_decay, "lr_later={} should be < lr_decay={}", lr_later, lr_decay);
@@ -301,5 +297,26 @@ mod tests {
 
         scheduler.step(1000);
         assert_relative_eq!(scheduler.get_lr(), 1e-5, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn test_warmup_decay_cosine() {
+        // 测试 Warmup + Cosine Decay 的组合
+        let mut scheduler = WarmupDecayScheduler::new(0.001, 1e-5, 100, 1000);
+
+        // Warmup 阶段：线性增长
+        scheduler.step(0);
+        let lr_start = scheduler.get_lr();
+        assert!(lr_start < 0.001);
+
+        scheduler.step(99);
+        let lr_warmup_end = scheduler.get_lr();
+        assert!(lr_warmup_end > 0.0009); // 接近 base_lr
+
+        // Cosine decay 阶段
+        scheduler.step(500);
+        let lr_decay = scheduler.get_lr();
+        assert!(lr_decay < 0.001);
+        assert!(lr_decay >= 1e-5);
     }
 }
