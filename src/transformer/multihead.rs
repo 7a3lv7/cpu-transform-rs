@@ -226,7 +226,7 @@ impl MultiHeadAttention {
         let cache = self.cache.as_ref()
             .expect("MultiHeadAttention: cache not set, call forward_with_cache first");
 
-        let input = cache.input.as_ref()
+        let _input = cache.input.as_ref()
             .expect("MultiHeadAttention: input not cached");
         let q_heads = cache.q_heads.as_ref().unwrap();
         let k_heads = cache.k_heads.as_ref().unwrap();
@@ -259,9 +259,9 @@ impl MultiHeadAttention {
         let grad_v = self.reshape_kv_heads_backward(&grad_v_heads);
 
         // 5. 反向传播通过 Q/K/V 投影层
-        let (_, grad_wq_w, grad_wq_b) = self.wq.backward(&grad_q);
-        let (_, grad_wk_w, grad_wk_b) = self.wk.backward(&grad_k);
-        let (_, grad_wv_w, grad_wv_b) = self.wv.backward(&grad_v);
+        let (grad_q_in, grad_wq_w, grad_wq_b) = self.wq.backward(&grad_q);
+        let (grad_k_in, grad_wk_w, grad_wk_b) = self.wk.backward(&grad_k);
+        let (grad_v_in, grad_wv_w, grad_wv_b) = self.wv.backward(&grad_v);
 
         // 设置 Q/K/V 梯度
         if let Some(ref mut g) = self.wq.weight.grad {
@@ -289,11 +289,8 @@ impl MultiHeadAttention {
             }
         }
 
-        // 返回输入梯度（用于后续层反向传播）
-        // 注意：这里需要计算输入梯度，但目前实现只累积到权重梯度
-        // 简化实现：返回零张量
-        let shape = input.shape();
-        Tensor::zeros(shape.clone(), input.dtype)
+        // 6. 返回输入梯度（Q/K/V 共享输入，梯度相加）
+        &(&grad_q_in + &grad_k_in) + &grad_v_in
     }
 
     /// Scaled Dot-Product Attention 反向传播
