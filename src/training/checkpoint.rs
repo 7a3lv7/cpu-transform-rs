@@ -265,6 +265,7 @@ where
 ///
 /// # 返回
 /// 重新计算的输出
+#[allow(dead_code)]
 pub fn recompute_layer_output<F: CheckpointableLayer>(
     layer: &F,
     input: &Tensor,

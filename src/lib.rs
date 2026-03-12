@@ -35,4 +35,4 @@ pub use nn::*;
 pub use transformer::*;
 pub use training::*;
 pub use tokenizer::{Tokenizer, TokenizerType, TokenizerFactory};
-pub use inference::{KvCache, KvCacheConfig, IncrementalDecoder};
+pub use inference::{KvCache, KvCacheConfig, IncrementalDecoder, Quantizer, QuantConfig, QuantType};
