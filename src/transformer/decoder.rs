@@ -223,11 +223,12 @@ pub struct DecoderOnlyLayer {
     pub ffn_down: Linear,
     /// FFN gate 投影（SwiGLU 用）
     pub ffn_gate: Option<Linear>,
+    /// 缓存（用于反向传播）
+    cache: DecoderOnlyLayerCache,
 }
 
 /// DecoderOnlyLayer 缓存结构（用于反向传播）
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct DecoderOnlyLayerCache {
     /// 层输入
     pub input: Option<Tensor>,
@@ -245,10 +246,24 @@ pub struct DecoderOnlyLayerCache {
     pub ffn_up_out: Option<Tensor>,
     /// FFN 激活后
     pub ffn_activated: Option<Tensor>,
-    /// FFN down 输入
-    pub ffn_down_input: Option<Tensor>,
     /// FFN 输出
     pub ffn_output: Option<Tensor>,
+}
+
+impl DecoderOnlyLayerCache {
+    pub fn new() -> Self {
+        Self {
+            input: None,
+            norm1_input: None,
+            attention_output: None,
+            attn_residual: None,
+            norm2_input: None,
+            ffn_gate_out: None,
+            ffn_up_out: None,
+            ffn_activated: None,
+            ffn_output: None,
+        }
+    }
 }
 
 impl DecoderOnlyLayer {
@@ -275,6 +290,7 @@ impl DecoderOnlyLayer {
             ffn_up,
             ffn_down,
             ffn_gate,
+            cache: DecoderOnlyLayerCache::new(),
         }
     }
 
@@ -305,25 +321,47 @@ impl DecoderOnlyLayer {
 
     /// 前向传播（缓存中间状态用于反向传播）
     pub fn forward_with_cache(&mut self, x: &Tensor, causal_mask: Option<&Tensor>) -> Tensor {
+        // 缓存层输入
+        self.cache.input = Some(x.clone());
+
         // Self-Attention + 残差（缓存）
         let normed = self.norm1.forward_with_cache(x);
+        self.cache.norm1_input = Some(x.clone());
+
         let attn_out = self.attention.forward_with_cache(&normed, causal_mask);
-        let x = x + &attn_out;
+        self.cache.attention_output = Some(attn_out.clone());
+
+        let attn_residual = x + &attn_out;
+        self.cache.attn_residual = Some(attn_residual.clone());
 
         // FFN + 残差（缓存）
-        let normed = self.norm2.forward_with_cache(&x);
+        let normed = self.norm2.forward_with_cache(&attn_residual);
+        self.cache.norm2_input = Some(attn_residual.clone());
+
         let ffn_out = if let Some(gate_proj) = &mut self.ffn_gate {
             let gate = gate_proj.forward_with_cache(&normed);
+            self.cache.ffn_gate_out = Some(gate.clone());
+
             let up = self.ffn_up.forward_with_cache(&normed);
+            self.cache.ffn_up_out = Some(up.clone());
+
             let activated = gate.swish();
+            self.cache.ffn_activated = Some(activated.clone());
+
             let gated = &activated * &up;
             self.ffn_down.forward_with_cache(&gated)
         } else {
             let hidden = self.ffn_up.forward_with_cache(&normed);
+            self.cache.ffn_up_out = Some(hidden.clone());
+
             let activated = hidden.gelu();
+            self.cache.ffn_activated = Some(activated.clone());
+
             self.ffn_down.forward_with_cache(&activated)
         };
-        let x = &x + &ffn_out;
+
+        self.cache.ffn_output = Some(ffn_out.clone());
+        let x = &attn_residual + &ffn_out;
 
         x
     }
@@ -333,23 +371,144 @@ impl DecoderOnlyLayer {
     /// # 参数
     /// * `grad_output` - 输出梯度，形状 (batch, seq_len, embed_dim)
     /// * `causal_mask` - Causal mask（用于 attention 反向传播）
-    pub fn backward(&mut self, grad_output: &Tensor, _causal_mask: &Tensor) {
-        // 简化实现：仅更新输出层和 FFN 层的梯度
-        // 完整的反向传播需要逐层反向传播，这里先实现一个可用的简化版本
+    ///
+    /// # 返回
+    /// grad_input - 输入梯度，形状 (batch, seq_len, embed_dim)
+    pub fn backward(&mut self, grad_output: &Tensor, _causal_mask: &Tensor) -> Tensor {
+        // 从缓存中获取中间状态
+        let input = self.cache.input.as_ref()
+            .expect("DecoderOnlyLayer: input not cached");
+        let _attn_residual = self.cache.attn_residual.as_ref()
+            .expect("DecoderOnlyLayer: attn_residual not cached");
+        let _attention_output = self.cache.attention_output.as_ref()
+            .expect("DecoderOnlyLayer: attention_output not cached");
+        let _norm1_input = self.cache.norm1_input.as_ref()
+            .expect("DecoderOnlyLayer: norm1_input not cached");
+        let _norm2_input = self.cache.norm2_input.as_ref()
+            .expect("DecoderOnlyLayer: norm2_input not cached");
 
-        // 1. 反向传播通过 FFN down 层
-        let (grad_ffn_down_in, _grad_ffn_down_w, _grad_ffn_down_b) =
-            self.ffn_down.backward(grad_output);
+        // ===== 反向传播通过第二个残差连接 =====
+        // output = attn_residual + ffn_output
+        // grad_attn_residual += grad_output
+        // grad_ffn_output = grad_output
+        let grad_ffn_output = grad_output.clone();
 
-        // 2. 反向传播通过 FFN up 层
-        let _grad_ffn_up = self.ffn_up.backward(&grad_ffn_down_in);
+        // ===== 反向传播通过 FFN =====
+        // 1. FFN down 反向传播
+        let (grad_ffn_down_in, grad_ffn_down_w, grad_ffn_down_b) =
+            self.ffn_down.backward(&grad_ffn_output);
 
-        // 3. 反向传播通过 attention
-        // 注意：这里需要更完整的实现来正确处理残差连接
-        let _grad_attn = self.attention.backward(grad_output);
+        // 设置 ffn_down 梯度
+        if let Some(ref mut g) = self.ffn_down.weight.grad {
+            *g = &*g + &grad_ffn_down_w.data;
+        }
+        if let Some(b) = grad_ffn_down_b {
+            if let Some(ref mut g) = self.ffn_down.bias.as_mut().unwrap().grad {
+                *g = &*g + &b.data;
+            }
+        }
 
-        let _ = _grad_ffn_up;
-        let _ = _grad_attn;
+        // 2. FFN 激活和 up/gate 层反向传播
+        let grad_norm2_from_ffn = if let (Some(gate), Some(up), Some(gate_proj)) = (
+            &self.cache.ffn_gate_out,
+            &self.cache.ffn_up_out,
+            &mut self.ffn_gate
+        ) {
+            // SwiGLU: gated = swish(gate) * up
+            let swish_gate = gate.swish();
+
+            // grad_up = grad_ffn_down_in * swish(gate)
+            let grad_up = &grad_ffn_down_in * &swish_gate;
+
+            // grad_swish = grad_ffn_down_in * up
+            let grad_swish = &grad_ffn_down_in * up;
+
+            // grad_gate = grad_swish * swish'(gate)
+            let gate_sigmoid = gate.sigmoid();
+            let gate_swish = gate.swish();
+            let ones = Tensor::ones(gate.shape(), gate.dtype);
+            let grad_swish_gate = &gate_sigmoid * &(ones + gate.clone() - gate_swish);
+            let grad_gate = &grad_swish * &grad_swish_gate;
+
+            // 反向传播通过 gate 和 up 投影
+            let (_, grad_gate_w, grad_gate_b) = gate_proj.backward(&grad_gate);
+            let (grad_norm2_out, grad_up_w, grad_up_b) = self.ffn_up.backward(&grad_up);
+
+            // 累积梯度
+            if let Some(ref mut g) = gate_proj.weight.grad {
+                *g = &*g + &grad_gate_w.data;
+            }
+            if let Some(b) = grad_gate_b {
+                if let Some(ref mut g) = gate_proj.bias.as_mut().unwrap().grad {
+                    *g = &*g + &b.data;
+                }
+            }
+            if let Some(ref mut g) = self.ffn_up.weight.grad {
+                *g = &*g + &grad_up_w.data;
+            }
+            if let Some(b) = grad_up_b {
+                if let Some(ref mut g) = self.ffn_up.bias.as_mut().unwrap().grad {
+                    *g = &*g + &b.data;
+                }
+            }
+
+            grad_norm2_out
+        } else if let Some(hidden) = &self.cache.ffn_up_out {
+            // 标准 FFN: activated = gelu(hidden)
+            // grad_hidden = gelu'(hidden) * grad_ffn_down_in
+            let grad_gelu = hidden.gelu_backward(&grad_ffn_down_in);
+            let (grad_norm2_out, grad_up_w, grad_up_b) = self.ffn_up.backward(&grad_gelu);
+
+            if let Some(ref mut g) = self.ffn_up.weight.grad {
+                *g = &*g + &grad_up_w.data;
+            }
+            if let Some(b) = grad_up_b {
+                if let Some(ref mut g) = self.ffn_up.bias.as_mut().unwrap().grad {
+                    *g = &*g + &b.data;
+                }
+            }
+
+            grad_norm2_out
+        } else {
+            Tensor::zeros_like(&grad_ffn_down_in)
+        };
+
+        // ===== 反向传播通过 norm2 =====
+        let (grad_norm2_in, grad_norm2_w) = self.norm2.backward(&grad_norm2_from_ffn);
+
+        // 累积 norm2 梯度
+        if let Some(ref mut g) = self.norm2.weight.grad {
+            *g = &*g + &grad_norm2_w.data;
+        }
+
+        // grad_attn_residual = grad_output (从后面来的) + grad_norm2_in (从 FFN 来的)
+        let mut grad_attn_residual = grad_output.clone();
+        grad_attn_residual = &grad_attn_residual + &grad_norm2_in;
+
+        // ===== 反向传播通过 Attention =====
+        let grad_attn_in = self.attention.backward(&grad_attn_residual);
+
+        // ===== 反向传播通过 norm1 =====
+        let (grad_norm1_in, grad_norm1_w) = self.norm1.backward(&grad_attn_in);
+
+        // 累积 norm1 梯度
+        if let Some(ref mut g) = self.norm1.weight.grad {
+            *g = &*g + &grad_norm1_w.data;
+        }
+
+        // ===== 反向传播通过第一个残差连接 =====
+        // x = input + attention_output
+        // grad_input = grad_attn_residual + grad_norm1_in
+        let grad_input = Tensor {
+            data: input.data.clone() + &grad_norm1_in.data,
+            dtype: input.dtype,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+
+        grad_input
     }
 }
 
@@ -401,14 +560,25 @@ impl DecoderOnlyStack {
     /// # 参数
     /// * `grad_output` - 输出梯度，形状 (batch, seq_len, embed_dim)
     /// * `causal_mask` - Causal mask
-    pub fn backward(&mut self, grad_output: &Tensor, causal_mask: &Tensor) {
+    ///
+    /// # 返回
+    /// grad_input - 输入梯度，形状 (batch, seq_len, embed_dim)
+    pub fn backward(&mut self, grad_output: &Tensor, causal_mask: &Tensor) -> Tensor {
         // 1. 反向传播通过最终归一化层
-        let grad_input = self.norm.backward(grad_output).0;
+        let (grad_input, grad_norm_w) = self.norm.backward(grad_output);
+
+        // 设置 norm 梯度
+        if let Some(ref mut g) = self.norm.weight.grad {
+            *g = &*g + &grad_norm_w.data;
+        }
 
         // 2. 从后向前逐层反向传播
+        let mut current_grad = grad_input;
         for layer in self.layers.iter_mut().rev() {
-            layer.backward(&grad_input, causal_mask);
+            current_grad = layer.backward(&current_grad, causal_mask);
         }
+
+        current_grad
     }
 
     /// 获取层数

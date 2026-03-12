@@ -186,6 +186,11 @@ impl Tensor {
         }
     }
 
+    /// 创建一个与给定 Tensor 形状相同的零 Tensor
+    pub fn zeros_like(other: &Tensor) -> Self {
+        Self::zeros(other.shape().to_vec(), other.dtype)
+    }
+
     /// 创建一 Tensor
     pub fn ones(shape: Vec<usize>, dtype: Dtype) -> Self {
         Self {

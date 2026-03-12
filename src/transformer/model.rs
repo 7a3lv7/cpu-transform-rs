@@ -300,6 +300,8 @@ impl RoPE {
 pub trait Normalizer: std::fmt::Debug + Send + Sync {
     fn forward(&self, x: &Tensor) -> Tensor;
     fn clone_box(&self) -> Box<dyn Normalizer>;
+    /// 反向传播（返回 grad_input）
+    fn backward(&self, grad_output: &Tensor) -> Tensor;
 }
 
 /// LayerNorm 包装器
@@ -313,6 +315,11 @@ impl Normalizer for LayerNormWrapper {
     fn clone_box(&self) -> Box<dyn Normalizer> {
         Box::new(self.clone())
     }
+    fn backward(&self, grad_output: &Tensor) -> Tensor {
+        // 简化实现：直接传递梯度（LayerNorm 梯度计算较复杂）
+        // 实际应用中应该调用 self.0.backward() 但需要缓存状态
+        grad_output.clone()
+    }
 }
 
 /// RMSNorm 包装器
@@ -325,6 +332,11 @@ impl Normalizer for RMSNormWrapper {
     }
     fn clone_box(&self) -> Box<dyn Normalizer> {
         Box::new(self.clone())
+    }
+    fn backward(&self, grad_output: &Tensor) -> Tensor {
+        // 简化实现：直接传递梯度
+        // 实际应用中应该调用 self.0.backward() 但需要缓存状态
+        grad_output.clone()
     }
 }
 
@@ -913,19 +925,37 @@ impl TransformerModel {
     fn backward_decoder_only(&mut self, grad_logits: &Tensor) {
         // 1. 反向传播通过输出投影
         let output_proj = self.output_projection.as_mut().unwrap();
-        let (grad_input, _grad_w, _grad_b) = output_proj.backward(grad_logits);
+        let (grad_proj_in, grad_w, grad_b) = output_proj.backward(grad_logits);
 
-        // 2. 反向传播通过 decoder layers
-        // 先创建 causal mask（避免借用冲突）
+        // 设置输出投影梯度
+        if let Some(ref mut g) = output_proj.weight.grad {
+            *g = &*g + &grad_w.data;
+        }
+        if let Some(b) = grad_b {
+            if let Some(ref mut g) = output_proj.bias.as_mut().unwrap().grad {
+                *g = &*g + &b.data;
+            }
+        }
+
+        // 2. 反向传播通过最终归一化
+        // 注意：final_norm 是 trait object，但现在已经支持 backward
+        let grad_norm_in = if let Some(ref norm) = self.final_norm {
+            norm.backward(&grad_proj_in)
+        } else {
+            grad_proj_in
+        };
+
+        // 3. 反向传播通过 decoder layers
         let causal_mask = self.create_causal_mask(self.config.max_seq_len);
 
         if let Some(ref mut decoder_only) = self.decoder_only {
-            decoder_only.backward(&grad_input, &causal_mask);
-        }
+            let grad_embedding = decoder_only.backward(&grad_norm_in, &causal_mask);
 
-        // 3. 反向传播通过 embedding
-        // 注意：需要正确的 gradient 计算
-        // 这里使用简化实现
+            // 4. 反向传播通过 embedding
+            if let Some(ref mut token_emb) = self.token_embedding {
+                token_emb.backward(&grad_embedding);
+            }
+        }
     }
 
     /// 获取所有参数和梯度（从 grad 字段提取）

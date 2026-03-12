@@ -110,8 +110,12 @@ impl ActivationFunctions for Tensor {
         let sqrt_2_pi = (2.0 / PI).sqrt();
         let mut grad_input = Tensor::zeros(self.shape(), self.dtype);
 
-        for i in 0..self.len() {
-            let x = self.data[i];
+        let self_slice = self.as_slice().unwrap();
+        let grad_slice = grad_output.as_slice().unwrap();
+        let grad_input_slice = grad_input.data.as_slice_mut().unwrap();
+
+        for i in 0..self_slice.len() {
+            let x = self_slice[i];
             let x2 = x * x;
             let x3 = x * x * x;
             let tanh_arg = sqrt_2_pi * (x + 0.044715 * x3);
@@ -119,7 +123,7 @@ impl ActivationFunctions for Tensor {
             let tanh_deriv = 1.0 - tanh_val * tanh_val;
             let inner_deriv = sqrt_2_pi * (1.0 + 3.0 * 0.044715 * x2);
             let deriv = 0.5 * (1.0 + tanh_val) + 0.5 * x * tanh_deriv * inner_deriv;
-            grad_input.data[i] = grad_output.data[i] * deriv;
+            grad_input_slice[i] = grad_slice[i] * deriv;
         }
         grad_input
     }
