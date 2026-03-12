@@ -9,6 +9,7 @@
 //! - `transformer` - Transformer 组件
 //! - `training` - 训练系统
 //! - `tokenizer` - 分词器（BPE/WordPiece）
+//! - `inference` - 推理优化（KV Cache）
 //! - `utils` - 工具函数
 //!
 //! ## 示例
@@ -26,6 +27,7 @@ pub mod nn;
 pub mod transformer;
 pub mod training;
 pub mod tokenizer;
+pub mod inference;
 pub mod utils;
 
 pub use tensor::Tensor;
@@ -33,3 +35,4 @@ pub use nn::*;
 pub use transformer::*;
 pub use training::*;
 pub use tokenizer::{Tokenizer, TokenizerType, TokenizerFactory};
+pub use inference::{KvCache, KvCacheConfig, IncrementalDecoder};
