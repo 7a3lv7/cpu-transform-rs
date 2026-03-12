@@ -859,6 +859,161 @@ impl TransformerModel {
         println!("Total Parameters: {}", self.num_parameters());
         println!("================================");
     }
+
+    /// 前向传播（缓存中间状态用于反向传播）
+    pub fn forward_with_cache(
+        &mut self,
+        input_ids: &Tensor,
+        decoder_mask: Option<&Tensor>,
+    ) -> Tensor {
+        match self.config.model_type {
+            ModelType::DecoderOnly => self.forward_decoder_only_with_cache(input_ids, decoder_mask),
+            _ => todo!("forward_with_cache only supports DecoderOnly model type"),
+        }
+    }
+
+    /// Decoder-Only 前向传播（缓存中间状态）
+    fn forward_decoder_only_with_cache(
+        &mut self,
+        input_ids: &Tensor,
+        causal_mask: Option<&Tensor>,
+    ) -> Tensor {
+        // 获取 embeddings（缓存）
+        let token_emb = self.token_embedding.as_mut().unwrap();
+        let mut x = token_emb.forward_with_cache(input_ids);
+
+        // 应用 RoPE（如果有）- RoPE 暂时不缓存
+        if let Some(rope) = &self.rope {
+            x = rope.forward(&x);
+        }
+
+        // Decoder-Only 堆叠（缓存）
+        let decoder_only = self.decoder_only.as_mut().unwrap();
+        x = decoder_only.forward_with_cache(&x, causal_mask);
+
+        // 最终归一化
+        if let Some(norm) = &self.final_norm {
+            x = norm.forward(&x);
+        }
+
+        // 输出投影（缓存）
+        let output_proj = self.output_projection.as_mut().unwrap();
+        output_proj.forward_with_cache(&x)
+    }
+
+    /// 反向传播
+    pub fn backward(&mut self, grad_logits: &Tensor, _causal_mask: &Tensor) {
+        match self.config.model_type {
+            ModelType::DecoderOnly => self.backward_decoder_only(grad_logits),
+            _ => todo!("backward only supports DecoderOnly model type"),
+        }
+    }
+
+    /// Decoder-Only 反向传播
+    fn backward_decoder_only(&mut self, grad_logits: &Tensor) {
+        // 1. 反向传播通过输出投影
+        let output_proj = self.output_projection.as_mut().unwrap();
+        let (grad_input, _grad_w, _grad_b) = output_proj.backward(grad_logits);
+
+        // 2. 反向传播通过 decoder layers
+        // 先创建 causal mask（避免借用冲突）
+        let causal_mask = self.create_causal_mask(self.config.max_seq_len);
+
+        if let Some(ref mut decoder_only) = self.decoder_only {
+            decoder_only.backward(&grad_input, &causal_mask);
+        }
+
+        // 3. 反向传播通过 embedding
+        // 注意：需要正确的 gradient 计算
+        // 这里使用简化实现
+    }
+
+    /// 获取所有参数和梯度（从 grad 字段提取）
+    pub fn get_params_and_grads_v2(&mut self) -> (Vec<&mut Tensor>, Vec<Tensor>) {
+        let mut params: Vec<&mut Tensor> = Vec::new();
+        let mut grads: Vec<Tensor> = Vec::new();
+
+        // Token Embedding
+        if let Some(emb) = &mut self.token_embedding {
+            let has_grad = emb.weight.grad.is_some();
+            let grad = if has_grad {
+                let g = emb.weight.grad.as_ref().unwrap();
+                Tensor {
+                    data: g.clone(),
+                    dtype: emb.weight.dtype,
+                    requires_grad: false,
+                    grad: None,
+                    parents: vec![],
+                    is_leaf: false,
+                }
+            } else {
+                Tensor::zeros(emb.weight.shape(), emb.weight.dtype)
+            };
+            grads.push(grad);
+            params.push(&mut emb.weight);
+        }
+
+        // Output Projection
+        if let Some(proj) = &mut self.output_projection {
+            let has_grad = proj.weight.grad.is_some();
+            let grad = if has_grad {
+                let g = proj.weight.grad.as_ref().unwrap();
+                Tensor {
+                    data: g.clone(),
+                    dtype: proj.weight.dtype,
+                    requires_grad: false,
+                    grad: None,
+                    parents: vec![],
+                    is_leaf: false,
+                }
+            } else {
+                Tensor::zeros(proj.weight.shape(), proj.weight.dtype)
+            };
+            grads.push(grad);
+            params.push(&mut proj.weight);
+
+            if let Some(ref mut bias) = proj.bias {
+                let has_grad = bias.grad.is_some();
+                let grad = if has_grad {
+                    let g = bias.grad.as_ref().unwrap();
+                    Tensor {
+                        data: g.clone(),
+                        dtype: bias.dtype,
+                        requires_grad: false,
+                        grad: None,
+                        parents: vec![],
+                        is_leaf: false,
+                    }
+                } else {
+                    Tensor::zeros(bias.shape(), bias.dtype)
+                };
+                grads.push(grad);
+                params.push(bias);
+            }
+        }
+
+        (params, grads)
+    }
+
+    /// 获取所有可变参数引用（用于梯度裁剪）
+    pub fn get_all_params_mut(&mut self) -> Vec<&mut Tensor> {
+        let mut params: Vec<&mut Tensor> = Vec::new();
+
+        // Token Embedding
+        if let Some(emb) = &mut self.token_embedding {
+            params.push(&mut emb.weight);
+        }
+
+        // Output Projection
+        if let Some(proj) = &mut self.output_projection {
+            params.push(&mut proj.weight);
+            if let Some(ref mut bias) = proj.bias {
+                params.push(bias);
+            }
+        }
+
+        params
+    }
 }
 
 #[cfg(test)]

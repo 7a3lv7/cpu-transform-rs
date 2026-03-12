@@ -11,6 +11,8 @@ pub struct Embedding {
     pub embed_dim: usize,
     /// 权重矩阵 (vocab_size, embed_dim)
     pub weight: Tensor,
+    /// 缓存输入索引（用于反向传播）
+    cached_indices: Option<Tensor>,
 }
 
 impl Embedding {
@@ -36,6 +38,7 @@ impl Embedding {
             vocab_size,
             embed_dim,
             weight,
+            cached_indices: None,
         }
     }
 
@@ -48,6 +51,7 @@ impl Embedding {
             vocab_size: shape[0],
             embed_dim: shape[1],
             weight,
+            cached_indices: None,
         }
     }
 
@@ -78,7 +82,7 @@ impl Embedding {
             return Tensor {
                 data: ndarray::ArrayD::from_shape_vec(vec![seq_len, self.embed_dim], output).unwrap(),
                 dtype: self.weight.dtype,
-                requires_grad: false,
+                requires_grad: indices.requires_grad,
                 grad: None,
                 parents: vec![],
                 is_leaf: false,
@@ -104,7 +108,7 @@ impl Embedding {
             return Tensor {
                 data: ndarray::ArrayD::from_shape_vec(vec![batch, seq_len, self.embed_dim], output).unwrap(),
                 dtype: self.weight.dtype,
-                requires_grad: false,
+                requires_grad: indices.requires_grad,
                 grad: None,
                 parents: vec![],
                 is_leaf: false,
@@ -112,6 +116,61 @@ impl Embedding {
         }
 
         todo!("Embedding forward for ndim != 1, 2");
+    }
+
+    /// 前向传播（缓存输入用于反向传播）
+    pub fn forward_with_cache(&mut self, indices: &Tensor) -> Tensor {
+        self.cached_indices = Some(indices.clone());
+        self.forward(indices)
+    }
+
+    /// 反向传播
+    ///
+    /// # 参数
+    /// * `grad_output` - 输出梯度，形状 (..., embed_dim)
+    ///
+    /// # 返回
+    /// grad_weight (vocab_size, embed_dim)，累积到 self.weight.grad
+    pub fn backward(&mut self, grad_output: &Tensor) {
+        let indices = self.cached_indices.as_ref()
+            .expect("Embedding: input not cached, call forward_with_cache first");
+
+        let indices_shape = indices.shape();
+
+        // 初始化梯度（如果不存在）
+        if self.weight.grad.is_none() {
+            self.weight.grad = Some(ndarray::ArrayD::zeros(vec![self.vocab_size, self.embed_dim]));
+        }
+
+        // 累积梯度到 weight.grad
+        let weight_grad = self.weight.grad.as_mut().unwrap();
+
+        if indices_shape.len() == 1 {
+            // 1D 情况：(seq_len,)
+            let seq_len = indices_shape[0];
+            for i in 0..seq_len {
+                let idx = indices.data[i] as usize;
+                for j in 0..self.embed_dim {
+                    weight_grad[[idx, j]] += grad_output.data[[i, j]];
+                }
+            }
+        } else if indices_shape.len() == 2 {
+            // 2D 情况：(batch, seq_len)
+            let (batch, seq_len) = (indices_shape[0], indices_shape[1]);
+            for b in 0..batch {
+                for s in 0..seq_len {
+                    let idx = indices.data[[b, s]] as usize;
+                    for j in 0..self.embed_dim {
+                        weight_grad[[idx, j]] += grad_output.data[[b, s, j]];
+                    }
+                }
+            }
+        }
+    }
+
+    /// 清除缓存
+    pub fn clear_cache(&mut self) {
+        self.cached_indices = None;
     }
 
     /// 带位置编码的前向传播
@@ -319,6 +378,58 @@ mod tests {
 
         let output = emb.forward(&indices);
         assert_eq!(output.shape(), vec![2, 3, 16]);
+    }
+
+    #[test]
+    fn test_embedding_backward_1d() {
+        let mut emb = Embedding::new(100, 16, Dtype::F32);
+        let indices = Tensor::from_vec(vec![0.0, 1.0, 2.0, 0.0], Dtype::F32); // 0 出现两次
+
+        // 前向传播并缓存
+        let _output = emb.forward_with_cache(&indices);
+
+        // 创建输出梯度
+        let grad_output = Tensor::ones(vec![4, 16], Dtype::F32);
+
+        // 反向传播
+        emb.backward(&grad_output);
+
+        // 验证梯度累积
+        let weight_grad = emb.weight.grad.unwrap();
+
+        // 索引 0 出现了 2 次，所以梯度应该是 2
+        for j in 0..16 {
+            assert_relative_eq!(weight_grad[[0, j]], 2.0, epsilon = 1e-5);
+        }
+        // 索引 1 和 2 各出现 1 次
+        for j in 0..16 {
+            assert_relative_eq!(weight_grad[[1, j]], 1.0, epsilon = 1e-5);
+            assert_relative_eq!(weight_grad[[2, j]], 1.0, epsilon = 1e-5);
+        }
+    }
+
+    #[test]
+    fn test_embedding_backward_2d() {
+        let mut emb = Embedding::new(100, 8, Dtype::F32);
+        let indices = Tensor::from_vec(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], Dtype::F32)
+            .reshape(vec![2, 3]);
+
+        // 前向传播并缓存
+        let _output = emb.forward_with_cache(&indices);
+
+        // 创建输出梯度
+        let grad_output = Tensor::ones(vec![2, 3, 8], Dtype::F32);
+
+        // 反向传播
+        emb.backward(&grad_output);
+
+        // 验证梯度 - 每个索引出现 1 次
+        let weight_grad = emb.weight.grad.unwrap();
+        for idx in 0..6 {
+            for j in 0..8 {
+                assert_relative_eq!(weight_grad[[idx, j]], 1.0, epsilon = 1e-5);
+            }
+        }
     }
 
     #[test]

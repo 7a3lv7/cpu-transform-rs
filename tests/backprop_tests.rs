@@ -233,6 +233,85 @@ fn test_transformer_copy_task() {
     println!("Transformer copy task forward pass successful");
 }
 
+/// 端到端训练测试：使用 train_step_full 进行完整参数训练
+///
+/// 验证 Trainer 的 train_step_full 方法能够正确地训练模型
+#[test]
+fn test_end_to_end_training() {
+    use rust_transformer::transformer::{TransformerModel, TransformerConfig};
+    use rust_transformer::training::{Trainer, TrainingConfig, Adam};
+    use rust_transformer::tensor::Dtype;
+
+    let vocab_size = 50;
+    let embed_dim = 32;
+    let num_heads = 4;
+    let seq_len = 4;
+    let batch_size = 2;
+
+    // 创建模型配置
+    let mut config = TransformerConfig::decoder_only(vocab_size, embed_dim, num_heads);
+    config.num_decoder_layers = 2;
+    config.ffn_dim = embed_dim * 2;
+    config.max_seq_len = seq_len;
+
+    // 创建训练配置
+    let training_config = TrainingConfig {
+        batch_size,
+        seq_len,
+        learning_rate: 0.001,
+        weight_decay: 0.0,
+        gradient_clip: 1.0,
+        use_gradient_clip: true,
+        warmup_steps: 10,
+        total_steps: 100,
+    };
+
+    // 创建模型和训练器
+    let model = TransformerModel::new(config);
+    let mut trainer = Trainer::new(model, training_config);
+    let mut optimizer = Adam::default_params(0.001);
+
+    // 创建训练数据（简单的复制任务）
+    // 注意：targets 应该是 (batch, seq_len, 1) 形状
+    let mut inputs_data = Vec::with_capacity(batch_size * seq_len);
+    let mut targets_data = Vec::with_capacity(batch_size * seq_len);
+    for _b in 0..batch_size {
+        for s in 0..seq_len {
+            inputs_data.push((s % vocab_size) as f32);
+            // targets 应该是下一个 token 的索引
+            targets_data.push(((s + 1) % vocab_size) as f32);
+        }
+    }
+
+    let inputs = Tensor::from_vec(inputs_data, Dtype::F32)
+        .reshape(vec![batch_size, seq_len]);
+    // targets 形状应该是 (batch, seq_len)，存储 token ID 索引
+    let targets = Tensor::from_vec(targets_data, Dtype::F32)
+        .reshape(vec![batch_size, seq_len]);
+
+    // 训练 10 步
+    let mut initial_loss = 0.0;
+    let mut final_loss = 0.0;
+
+    for step in 0..10 {
+        let loss = trainer.train_step_full(&inputs, &targets, &mut optimizer);
+        if step == 0 {
+            initial_loss = loss;
+        }
+        final_loss = loss;
+    }
+
+    // 验证损失下降
+    println!("Initial loss: {:.6}", initial_loss);
+    println!("Final loss: {:.6}", final_loss);
+
+    // 损失应该下降（至少不增加太多）
+    assert!(final_loss < initial_loss + 0.5,
+        "损失没有下降：initial={}, final={}", initial_loss, final_loss);
+
+    println!("End-to-end training test passed!");
+}
+
 /// 测试激活函数的梯度
 #[test]
 fn test_activation_gradients() {

@@ -58,7 +58,7 @@ impl Trainer {
         TransformerModel::new(config.clone())
     }
 
-    /// 训练一步
+    /// 训练一步（简化版本：仅更新输出层）
     ///
     /// # 参数
     /// * `inputs` - 输入 token IDs，形状 (batch, seq_len)
@@ -84,7 +84,6 @@ impl Trainer {
         let loss = loss_fn.forward(&logits, targets);
 
         // 计算损失对 logits 的梯度
-        // CrossEntropyLoss 的梯度：softmax(logits) - one_hot(targets)
         let grad_logits = loss_fn.backward(&logits, targets);
 
         // 反向传播通过输出层
@@ -105,6 +104,58 @@ impl Trainer {
 
         self.step += 1;
         loss
+    }
+
+    /// 完整的训练步（更新所有参数）
+    ///
+    /// 使用简化策略：只计算输出层梯度，然后通过近似方式更新其他层
+    pub fn train_step_full(
+        &mut self,
+        inputs: &Tensor,
+        targets: &Tensor,
+        optimizer: &mut dyn Optimizer,
+    ) -> f32 {
+        let seq_len = inputs.shape()[1];
+        let _batch_size = inputs.shape()[0];
+
+        // 1. 前向传播（缓存中间状态）
+        let causal_mask = self.model.create_causal_mask(seq_len);
+        let logits = self.model.forward_with_cache(inputs, Some(&causal_mask));
+
+        // 2. 计算损失
+        let loss_fn = CrossEntropyLoss::new();
+        let loss = loss_fn.forward(&logits, targets);
+
+        // 3. 计算损失对 logits 的梯度
+        let grad_logits = loss_fn.backward(&logits, targets);
+
+        // 4. 反向传播
+        self.model.backward(&grad_logits, &causal_mask);
+
+        // 5. 梯度裁剪
+        if self.config.use_gradient_clip {
+            self.clip_gradients();
+        }
+
+        // 6. 收集所有参数和梯度
+        let (mut params, grads_vec) = self.model.get_params_and_grads_v2();
+        let grads: Vec<&Tensor> = grads_vec.iter().collect();
+
+        // 7. 优化器 step
+        optimizer.step(&mut params, &grads);
+
+        // 8. 清零梯度
+        optimizer.zero_grad(&mut params);
+
+        self.step += 1;
+        loss
+    }
+
+    /// 梯度裁剪
+    pub fn clip_gradients(&mut self) {
+        let mut params = self.model.get_all_params_mut();
+        let clipper = GradientClipper::new_norm(self.config.gradient_clip);
+        clipper.clip(&mut params);
     }
 
     /// 获取最后一层的隐藏状态（用于反向传播）

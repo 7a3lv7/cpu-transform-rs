@@ -186,20 +186,17 @@ impl Serializable for Embedding {
         // 读取维度
         let mut vocab_buf = [0u8; 4];
         reader.read_exact(&mut vocab_buf)?;
-        let vocab_size = u32::from_le_bytes(vocab_buf) as usize;
+        let _vocab_size = u32::from_le_bytes(vocab_buf) as usize;
 
         let mut embed_buf = [0u8; 4];
         reader.read_exact(&mut embed_buf)?;
-        let embed_dim = u32::from_le_bytes(embed_buf) as usize;
+        let _embed_dim = u32::from_le_bytes(embed_buf) as usize;
 
         // 加载权重
         let weight = Tensor::load_from(reader)?;
 
-        Ok(Embedding {
-            vocab_size,
-            embed_dim,
-            weight,
-        })
+        // 使用 from_params 创建 Embedding
+        Ok(Embedding::from_params(weight))
     }
 }
 

@@ -122,13 +122,13 @@ impl Linear {
         let ndim = input_shape.len();
 
         // 重塑为 2D 进行梯度计算
-        let (input_2d, grad_2d, batch_size) = if ndim == 2 {
-            (input.clone(), grad_output.clone(), input_shape[0])
+        let (input_2d, grad_2d, batch_size, original_shape) = if ndim == 2 {
+            (input.clone(), grad_output.clone(), input_shape[0], input_shape.clone())
         } else if ndim == 3 {
             let (batch, seq_len, _) = (input_shape[0], input_shape[1], input_shape[2]);
             let input_2d = input.reshape(vec![batch * seq_len, self.in_features]);
             let grad_2d = grad_output.reshape(vec![batch * seq_len, self.out_features]);
-            (input_2d, grad_2d, batch * seq_len)
+            (input_2d, grad_2d, batch * seq_len, vec![batch, seq_len, self.in_features])
         } else {
             panic!("Linear backward unsupported for ndim > 3");
         };
@@ -152,7 +152,10 @@ impl Linear {
 
         // grad_input = grad_output @ weight
         // (batch, out_features) @ (out_features, in_features) = (batch, in_features)
-        let grad_input = grad_2d.matmul(&self.weight);
+        let grad_input_2d = grad_2d.matmul(&self.weight);
+
+        // 重塑回原始形状
+        let grad_input = grad_input_2d.reshape(original_shape);
 
         (grad_input, grad_weight, grad_bias)
     }
