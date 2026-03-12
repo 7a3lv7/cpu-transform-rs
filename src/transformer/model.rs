@@ -538,12 +538,79 @@ impl TransformerModel {
         decoder_mask: Option<&Tensor>,
     ) -> Tensor {
         match self.config.model_type {
-            ModelType::EncoderDecoder => {
-                todo!("Encoder-Decoder forward not fully implemented yet")
-            }
+            ModelType::EncoderDecoder => self.forward_encoder_decoder(input_ids, encoder_mask, decoder_mask),
             ModelType::DecoderOnly => self.forward_decoder_only(input_ids, decoder_mask),
             ModelType::EncoderOnly => self.forward_encoder_only(input_ids, encoder_mask),
         }
+    }
+
+    /// Encoder-Decoder 前向传播
+    fn forward_encoder_decoder(&self, input_ids: &Tensor, encoder_mask: Option<&Tensor>, decoder_mask: Option<&Tensor>) -> Tensor {
+        // 输入应该是 (encoder_input_ids, decoder_input_ids) 的拼接或者分开传递
+        // 这里假设 input_ids 包含 encoder 输入，decoder 输入通过某种方式获取
+        // 简化实现：input_ids 作为 encoder 输入，decoder 输入需要从外部传入
+        // 实际上 Encoder-Decoder 需要两个输入：src_input_ids 和 tgt_input_ids
+
+        // 由于 API 限制，这里做一个简化假设：
+        // - 前一半 seq_len 是 encoder 输入
+        // - 后一半 seq_len 是 decoder 输入
+        // 更合理的做法是修改函数签名，添加 decoder_input_ids 参数
+
+        let shape = input_ids.shape();
+        let seq_len = shape[1];
+        let half_seq = seq_len / 2;
+
+        // 切片获取 encoder 和 decoder 输入
+        let encoder_input_ids = input_ids.slice(&[0..shape[0], 0..half_seq]);
+        let decoder_input_ids = input_ids.slice(&[0..shape[0], half_seq..seq_len]);
+
+        // 1. Encoder 前向
+        let token_emb = self.token_embedding.as_ref().unwrap();
+        let pos_emb = self.position_embedding.as_ref().unwrap();
+
+        let mut encoder_x = token_emb.forward(&encoder_input_ids);
+
+        // 添加位置编码
+        let pos_encoding = pos_emb.weight.slice(&[0..half_seq, 0..pos_emb.embed_dim]);
+        for b in 0..shape[0] {
+            for i in 0..half_seq {
+                for j in 0..pos_emb.embed_dim {
+                    encoder_x.data[[b, i, j]] += pos_encoding.data[[i, j]];
+                }
+            }
+        }
+
+        let encoder = self.encoder.as_ref().unwrap();
+        let encoder_output = encoder.forward(&encoder_x, encoder_mask);
+
+        // 2. Decoder 输入准备
+        let mut decoder_x = token_emb.forward(&decoder_input_ids);
+
+        // 添加位置编码
+        let dec_seq_len = decoder_input_ids.shape()[1];
+        let pos_encoding_dec = pos_emb.weight.slice(&[0..dec_seq_len, 0..pos_emb.embed_dim]);
+        for b in 0..shape[0] {
+            for i in 0..dec_seq_len {
+                for j in 0..pos_emb.embed_dim {
+                    decoder_x.data[[b, i, j]] += pos_encoding_dec.data[[i, j]];
+                }
+            }
+        }
+
+        // 3. Decoder 前向（使用 encoder_output）
+        let decoder = self.decoder.as_ref().unwrap();
+        let decoder_output = decoder.forward(&decoder_x, &encoder_output, decoder_mask, encoder_mask);
+
+        // 4. 最终归一化
+        let x = if let Some(norm) = &self.final_norm {
+            norm.forward(&decoder_output)
+        } else {
+            decoder_output
+        };
+
+        // 5. 输出投影
+        let output_proj = self.output_projection.as_ref().unwrap();
+        output_proj.forward(&x)
     }
 
     /// Decoder-Only 前向传播

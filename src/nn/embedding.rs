@@ -115,7 +115,42 @@ impl Embedding {
             };
         }
 
-        todo!("Embedding forward for ndim != 1, 2");
+        // 通用情况：支持任意维度
+        // 输入形状：[..., seq_len] -> 输出形状：[..., embed_dim]
+        let seq_len = indices_shape[indices_shape.len() - 1];
+        let batch_size: usize = indices_shape[..indices_shape.len() - 1].iter().product();
+
+        // 重塑为 2D 处理
+        let reshaped = indices.reshape(vec![batch_size, seq_len]);
+        let output_2d_data: Vec<f32> = (0..batch_size * seq_len * self.embed_dim)
+            .map(|_| 0.0)
+            .collect();
+
+        let mut output_2d = Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![batch_size, seq_len, self.embed_dim], output_2d_data).unwrap(),
+            dtype: self.weight.dtype,
+            requires_grad: indices.requires_grad,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+
+        // 执行查找
+        for b in 0..batch_size {
+            for s in 0..seq_len {
+                let idx = reshaped.data[[b, s]] as usize;
+                assert!(idx < self.vocab_size, "token index {} out of range", idx);
+
+                for j in 0..self.embed_dim {
+                    output_2d.data[[b, s, j]] = self.weight.data[[idx, j]];
+                }
+            }
+        }
+
+        // 恢复原始形状
+        let mut output_shape = indices_shape.clone();
+        output_shape[indices_shape.len() - 1] = self.embed_dim;
+        output_2d.reshape(output_shape)
     }
 
     /// 前向传播（缓存输入用于反向传播）
@@ -227,14 +262,22 @@ impl PositionalEncoding {
     #[allow(dead_code)]
     pub fn forward(&self, embed: &Tensor) -> Tensor {
         let shape = embed.shape();
-        let seq_len = if shape.len() == 2 { shape[0] } else { shape[1] };
+        let ndim = shape.len();
+
+        assert!(ndim >= 2, "PositionalEncoding requires at least 2D input");
+
+        let seq_len = shape[ndim - 2];
+        let dim = shape[ndim - 1];
+
+        assert!(seq_len <= self.max_len, "seq_len exceeds max_len");
+        assert!(dim == self.dim, "dim mismatch");
 
         let pos_enc = self.get(seq_len);
 
-        if shape.len() == 2 {
+        if ndim == 2 {
             // (seq_len, dim)
             embed + &pos_enc
-        } else if shape.len() == 3 {
+        } else if ndim == 3 {
             // (batch, seq_len, dim) - 需要广播
             let mut result = embed.clone();
             for b in 0..shape[0] {
@@ -246,7 +289,22 @@ impl PositionalEncoding {
             }
             result
         } else {
-            todo!("PositionalEncoding for ndim != 2, 3");
+            // 通用情况：将最后两个维度视为 (seq_len, dim)
+            let batch_size: usize = shape[..ndim - 2].iter().product();
+
+            // 重塑为 3D 处理：(batch, seq_len, dim)
+            let embed_reshaped = embed.reshape(vec![batch_size, seq_len, dim]);
+            let mut result_reshaped = embed_reshaped.clone();
+
+            for b in 0..batch_size {
+                for i in 0..seq_len {
+                    for j in 0..self.dim {
+                        result_reshaped.data[[b, i, j]] += pos_enc.data[[i, j]];
+                    }
+                }
+            }
+
+            result_reshaped.reshape(shape.clone())
         }
     }
 }
@@ -300,14 +358,20 @@ impl RotaryEmbedding {
     #[allow(dead_code)]
     pub fn forward(&self, x: &Tensor) -> Tensor {
         let shape = x.shape();
+        let ndim = shape.len();
 
-        // 支持 (seq_len, dim) 或 (batch, seq_len, dim)
-        if shape.len() == 2 {
-            let (seq_len, dim) = (shape[0], shape[1]);
-            assert_eq!(dim, self.dim, "RoPE dimension mismatch");
+        assert!(ndim >= 2, "RoPE requires at least 2D input");
 
+        let dim = shape[ndim - 1];
+        let seq_len = shape[ndim - 2];
+
+        assert_eq!(dim, self.dim, "RoPE dimension mismatch");
+
+        let half_dim = dim / 2;
+
+        if ndim == 2 {
+            // (seq_len, dim)
             let mut result = x.clone();
-            let half_dim = dim / 2;
 
             for pos in 0..seq_len {
                 for i in 0..half_dim {
@@ -323,12 +387,11 @@ impl RotaryEmbedding {
             }
 
             result
-        } else if shape.len() == 3 {
-            let (batch, seq_len, dim) = (shape[0], shape[1], shape[2]);
-            assert_eq!(dim, self.dim, "RoPE dimension mismatch");
+        } else if ndim == 3 {
+            // (batch, seq_len, dim)
+            let (batch, seq_len, _dim) = (shape[0], shape[1], shape[2]);
 
             let mut result = x.clone();
-            let half_dim = dim / 2;
 
             for b in 0..batch {
                 for pos in 0..seq_len {
@@ -346,7 +409,28 @@ impl RotaryEmbedding {
 
             result
         } else {
-            todo!("RoPE for ndim != 2, 3");
+            // 通用情况：将最后两个维度视为 (seq_len, dim)
+            let batch_size: usize = shape[..ndim - 2].iter().product();
+
+            // 重塑为 3D 处理：(batch, seq_len, dim)
+            let x_reshaped = x.reshape(vec![batch_size, seq_len, dim]);
+            let mut result_reshaped = x_reshaped.clone();
+
+            for b in 0..batch_size {
+                for pos in 0..seq_len {
+                    for i in 0..half_dim {
+                        let x1 = x_reshaped.data[[b, pos, i * 2]];
+                        let x2 = x_reshaped.data[[b, pos, i * 2 + 1]];
+                        let c = self.cos_cache.data[[pos, i]];
+                        let s = self.sin_cache.data[[pos, i]];
+
+                        result_reshaped.data[[b, pos, i * 2]] = x1 * c - x2 * s;
+                        result_reshaped.data[[b, pos, i * 2 + 1]] = x1 * s + x2 * c;
+                    }
+                }
+            }
+
+            result_reshaped.reshape(shape.clone())
         }
     }
 

@@ -97,7 +97,27 @@ impl Linear {
 
             out_2d.reshape(vec![batch, seq_len, self.out_features])
         } else {
-            todo!("Linear forward for ndim > 3");
+            // 通用情况：支持任意维度
+            // 输入形状：[..., in_features] -> 输出形状：[..., out_features]
+            let in_features = x_shape[ndim - 1];
+            let batch_size: usize = x_shape[..ndim - 1].iter().product();
+
+            // 重塑为 2D 处理：(batch_size, in_features)
+            let x_reshaped = x.reshape(vec![batch_size, in_features]);
+            let out_reshaped = x_reshaped.matmul(&self.weight.transpose());
+
+            if let Some(bias) = &self.bias {
+                let with_bias = add_bias_2d(&out_reshaped, bias);
+                // 恢复原始形状
+                let mut output_shape = x_shape.clone();
+                output_shape[ndim - 1] = self.out_features;
+                return with_bias.reshape(output_shape);
+            }
+
+            // 恢复原始形状
+            let mut output_shape = x_shape.clone();
+            output_shape[ndim - 1] = self.out_features;
+            out_reshaped.reshape(output_shape)
         }
     }
 

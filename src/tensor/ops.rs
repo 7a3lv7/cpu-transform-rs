@@ -431,6 +431,9 @@ pub trait MatMul {
     /// 批量矩阵乘法反向传播
     /// 返回 (grad_A, grad_B)
     fn bmm_backward(&self, other: &Tensor, grad_output: &Tensor) -> (Tensor, Tensor);
+
+    /// 高维矩阵乘法（4D+）
+    fn matmul_high_dim(&self, other: &Tensor) -> Tensor;
 }
 
 impl MatMul for Tensor {
@@ -468,7 +471,76 @@ impl MatMul for Tensor {
             return self.bmm(other);
         }
 
-        todo!("matmul for shapes {:?} x {:?}", a_shape, b_shape);
+        // 处理 2D x 3D: 将 2D 广播到 batch 维度
+        if a_shape.len() == 2 && b_shape.len() == 3 {
+            let batch = b_shape[0];
+            let (m, k) = (a_shape[0], a_shape[1]);
+            let n = b_shape[2];
+            assert_eq!(k, b_shape[1], "matmul dimension mismatch for 2D x 3D");
+
+            let mut result = vec![0.0_f32; batch * m * n];
+
+            for b in 0..batch {
+                for i in 0..m {
+                    for j in 0..n {
+                        let mut sum = 0.0;
+                        for kk in 0..k {
+                            sum += self.data[[i, kk]] * other.data[[b, kk, j]];
+                        }
+                        result[b * m * n + i * n + j] = sum;
+                    }
+                }
+            }
+
+            return Tensor {
+                data: ndarray::ArrayD::from_shape_vec(vec![batch, m, n], result).unwrap(),
+                dtype: self.dtype,
+                requires_grad: self.requires_grad || other.requires_grad,
+                grad: None,
+                parents: vec![],
+                is_leaf: false,
+            };
+        }
+
+        // 处理 3D x 2D: 将 3D 的每个 batch 与 2D 矩阵相乘
+        if a_shape.len() == 3 && b_shape.len() == 2 {
+            let batch = a_shape[0];
+            let (m, k) = (a_shape[1], a_shape[2]);
+            let n = b_shape[1];
+            assert_eq!(k, b_shape[0], "matmul dimension mismatch for 3D x 2D");
+
+            let mut result = vec![0.0_f32; batch * m * n];
+
+            for b in 0..batch {
+                for i in 0..m {
+                    for j in 0..n {
+                        let mut sum = 0.0;
+                        for kk in 0..k {
+                            sum += self.data[[b, i, kk]] * other.data[[kk, j]];
+                        }
+                        result[b * m * n + i * n + j] = sum;
+                    }
+                }
+            }
+
+            return Tensor {
+                data: ndarray::ArrayD::from_shape_vec(vec![batch, m, n], result).unwrap(),
+                dtype: self.dtype,
+                requires_grad: self.requires_grad || other.requires_grad,
+                grad: None,
+                parents: vec![],
+                is_leaf: false,
+            };
+        }
+
+        // 处理 4D+ 张量：使用批量处理
+        // 将前 N-2 维视为 batch 维度，最后两维进行矩阵乘法
+        if a_shape.len() >= 4 || b_shape.len() >= 4 {
+            return self.matmul_high_dim(other);
+        }
+
+        // 理论上不会到这里，除非有未处理的形状组合
+        panic!("unsupported matmul shapes: {:?} x {:?}", a_shape, b_shape);
     }
 
     fn matmul_backward(&self, other: &Tensor, grad_output: &Tensor) -> (Tensor, Tensor) {
@@ -561,6 +633,69 @@ impl MatMul for Tensor {
         let grad_b = a_transposed.bmm(grad_output);
 
         (grad_a, grad_b)
+    }
+
+    fn matmul_high_dim(&self, other: &Tensor) -> Tensor {
+        let a_shape = self.shape();
+        let b_shape = other.shape();
+
+        // 高维矩阵乘法：将前 N-2 维视为 batch 维度
+        // A: [..., m, k], B: [..., k, n] -> C: [..., m, n]
+        assert!(a_shape.len() >= 2 && b_shape.len() >= 2, "tensors must have at least 2 dimensions");
+        assert_eq!(a_shape[a_shape.len() - 1], b_shape[b_shape.len() - 2], "matrix multiplication dimension mismatch");
+
+        // 检查 batch 维度兼容性（使用广播规则）
+        let a_batch_dims = &a_shape[..a_shape.len() - 2];
+        let b_batch_dims = &b_shape[..b_shape.len() - 2];
+
+        // 计算输出形状
+        let mut out_shape = Vec::new();
+        let max_batch_dims = a_batch_dims.len().max(b_batch_dims.len());
+
+        for i in 0..max_batch_dims {
+            let a_dim = if i < a_batch_dims.len() { a_batch_dims[a_batch_dims.len() - 1 - i] } else { 1 };
+            let b_dim = if i < b_batch_dims.len() { b_batch_dims[b_batch_dims.len() - 1 - i] } else { 1 };
+            assert!(a_dim == b_dim || a_dim == 1 || b_dim == 1, "batch dimensions must be compatible");
+            out_shape.push(a_dim.max(b_dim));
+        }
+        out_shape.reverse();
+
+        let m = a_shape[a_shape.len() - 2];
+        let k = a_shape[a_shape.len() - 1];
+        let n = b_shape[b_shape.len() - 1];
+
+        out_shape.push(m);
+        out_shape.push(n);
+
+        let batch_size: usize = out_shape[..out_shape.len() - 2].iter().product();
+
+        let mut result_data = vec![0.0_f32; batch_size * m * n];
+
+        // 将高维张量展平为 (batch_size, m, k) 和 (batch_size, k, n)
+        let a_reshaped = self.reshape(vec![batch_size, m, k]);
+        let b_reshaped = other.reshape(vec![batch_size, k, n]);
+
+        // 批量矩阵乘法
+        for b in 0..batch_size {
+            for i in 0..m {
+                for j in 0..n {
+                    let mut sum = 0.0;
+                    for kk in 0..k {
+                        sum += a_reshaped.data[[b, i, kk]] * b_reshaped.data[[b, kk, j]];
+                    }
+                    result_data[b * m * n + i * n + j] = sum;
+                }
+            }
+        }
+
+        Tensor {
+            data: ndarray::ArrayD::from_shape_vec(out_shape, result_data).unwrap(),
+            dtype: self.dtype,
+            requires_grad: self.requires_grad || other.requires_grad,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        }
     }
 }
 
@@ -713,5 +848,89 @@ mod tests {
         assert_eq!(c.shape(), vec![2, 2]);
         assert_eq!(c.data[[0, 0]], 19.0);
         assert_eq!(c.data[[1, 1]], 50.0);
+    }
+
+    #[test]
+    fn test_matmul_2d_x_3d() {
+        // 2D x 3D: (2, 3) @ (4, 3, 5) -> (4, 2, 5)
+        let a = Tensor::from_2d(&[&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]], Dtype::F32);
+        let b_data: Vec<f32> = (1..=60).map(|x| x as f32).collect();
+        let b = Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![4, 3, 5], b_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+        let c = a.matmul(&b);
+        assert_eq!(c.shape(), vec![4, 2, 5]);
+    }
+
+    #[test]
+    fn test_matmul_3d_x_2d() {
+        // 3D x 2D: (4, 5, 3) @ (3, 2) -> (4, 5, 2)
+        let a_data: Vec<f32> = (1..=60).map(|x| x as f32).collect();
+        let a = Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![4, 5, 3], a_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+        let b = Tensor::from_2d(&[&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0]], Dtype::F32);
+        let c = a.matmul(&b);
+        assert_eq!(c.shape(), vec![4, 5, 2]);
+    }
+
+    #[test]
+    fn test_matmul_4d() {
+        // 4D x 4D: (2, 3, 4, 5) @ (2, 3, 5, 6) -> (2, 3, 4, 6)
+        let a_data: Vec<f32> = (1..=120).map(|x| x as f32).collect();
+        let a = Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![2, 3, 4, 5], a_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+        let b_data: Vec<f32> = (1..=180).map(|x| x as f32).collect();
+        let b = Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![2, 3, 5, 6], b_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+        let c = a.matmul(&b);
+        assert_eq!(c.shape(), vec![2, 3, 4, 6]);
+    }
+
+    #[test]
+    fn test_bmm() {
+        // 批量矩阵乘法：(2, 3, 4) @ (2, 4, 5) -> (2, 3, 5)
+        let a_data: Vec<f32> = (1..=24).map(|x| x as f32).collect();
+        let a = Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![2, 3, 4], a_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+        let b_data: Vec<f32> = (1..=40).map(|x| x as f32).collect();
+        let b = Tensor {
+            data: ndarray::ArrayD::from_shape_vec(vec![2, 4, 5], b_data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+        let c = a.matmul(&b);
+        assert_eq!(c.shape(), vec![2, 3, 5]);
     }
 }

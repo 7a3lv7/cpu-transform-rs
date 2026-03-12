@@ -131,7 +131,43 @@ impl LayerNorm {
 
             result
         } else {
-            todo!("LayerNorm for ndim != 2, 3");
+            // 通用情况：支持任意维度
+            // 将最后 1 维视为 normalized_shape，其他维度视为 batch 维度
+            let dim = shape[shape.len() - 1];
+            let batch_size: usize = shape[..shape.len() - 1].iter().product();
+
+            // 重塑为 2D 处理：(batch_size, dim)
+            let x_reshaped = x.reshape(vec![batch_size, dim]);
+            let mut result_reshaped = x_reshaped.clone();
+            let mut means = vec![0.0_f32; batch_size];
+            let mut stds = vec![0.0_f32; batch_size];
+
+            for i in 0..batch_size {
+                // 计算均值
+                let sum: f32 = (0..dim).map(|j| x_reshaped.data[[i, j]]).sum();
+                let mean = sum / dim as f32;
+                means[i] = mean;
+
+                // 计算方差
+                let var: f32 = (0..dim)
+                    .map(|j| {
+                        let diff = x_reshaped.data[[i, j]] - mean;
+                        diff * diff
+                    })
+                    .sum();
+                let var = var / dim as f32;
+
+                // 归一化
+                let std = (var + self.eps).sqrt();
+                stds[i] = std;
+                for j in 0..dim {
+                    result_reshaped.data[[i, j]] =
+                        (x_reshaped.data[[i, j]] - mean) / std * self.weight.data[j] + self.bias.data[j];
+                }
+            }
+
+            // 恢复原始形状
+            result_reshaped.reshape(shape.clone())
         }
     }
 
@@ -373,7 +409,28 @@ impl RMSNorm {
 
             result
         } else {
-            todo!("RMSNorm for ndim != 2, 3");
+            // 通用情况：支持任意维度
+            // 将最后 1 维视为 normalized_shape，其他维度视为 batch 维度
+            let dim = self.normalized_shape;
+            let batch_size: usize = shape[..shape.len() - 1].iter().product();
+
+            // 重塑为 2D 处理：(batch_size, dim)
+            let x_reshaped = x.reshape(vec![batch_size, dim]);
+            let mut result_reshaped = x_reshaped.clone();
+
+            for i in 0..batch_size {
+                // 计算平方和
+                let sum_sq: f32 = (0..dim).map(|j| x_reshaped.data[[i, j]].powi(2)).sum();
+                let rms = (sum_sq / dim as f32 + self.eps).sqrt();
+
+                // 归一化并缩放
+                for j in 0..dim {
+                    result_reshaped.data[[i, j]] = x_reshaped.data[[i, j]] / rms * self.weight.data[j];
+                }
+            }
+
+            // 恢复原始形状
+            result_reshaped.reshape(shape.clone())
         }
     }
 

@@ -533,28 +533,17 @@ impl Tensor {
         self.map_data(|x| x.clamp(min_val, max_val))
     }
 
-    /// 切片操作
+    /// 切片操作（支持任意维度）
     pub fn slice(&self, ranges: &[std::ops::Range<usize>]) -> Self {
         assert_eq!(ranges.len(), self.ndim(), "slice dimension mismatch");
 
-        let shape = self.shape();
         let new_shape: Vec<usize> = ranges.iter().map(|r| r.end - r.start).collect();
+        let total_size = new_shape.iter().product::<usize>();
 
-        let mut data = Vec::with_capacity(new_shape.iter().product::<usize>());
+        let mut data = Vec::with_capacity(total_size);
 
-        if shape.len() == 1 {
-            for i in ranges[0].clone() {
-                data.push(self.data[i]);
-            }
-        } else if shape.len() == 2 {
-            for i in ranges[0].clone() {
-                for j in ranges[1].clone() {
-                    data.push(self.data[[i, j]]);
-                }
-            }
-        } else {
-            todo!("slice for ndim > 2")
-        }
+        // 使用递归方式处理任意维度
+        self.slice_recursive(&mut data, ranges, &mut vec![]);
 
         Self {
             data: ArrayD::from_shape_vec(new_shape, data).unwrap(),
@@ -563,6 +552,31 @@ impl Tensor {
             grad: None,
             parents: vec![],
             is_leaf: false,
+        }
+    }
+
+    /// 递归辅助函数：收集切片数据
+    fn slice_recursive(
+        &self,
+        data: &mut Vec<f32>,
+        ranges: &[std::ops::Range<usize>],
+        indices: &mut Vec<usize>,
+    ) {
+        let dim = indices.len();
+        if dim == ranges.len() {
+            // 已经收集了所有维度的索引，访问元素
+            // 使用 ndarray 的 IxDyn 进行多维索引
+            use ndarray::IxDyn;
+            let idx = IxDyn(indices);
+            data.push(self.data[idx]);
+            return;
+        }
+
+        // 遍历当前维度的索引
+        for i in ranges[dim].clone() {
+            indices.push(i);
+            self.slice_recursive(data, ranges, indices);
+            indices.pop();
         }
     }
 
@@ -807,5 +821,85 @@ mod tests {
         let b = Tensor::from_vec(vec![4.0, 5.0, 6.0], Dtype::F32);
         let c = &a + &b;
         assert_eq!(c.data[0], 5.0);
+    }
+
+    #[test]
+    fn test_slice_1d() {
+        let t = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0], Dtype::F32);
+        let sliced = t.slice(&[1..4]);
+        assert_eq!(sliced.shape(), vec![3]);
+        assert_eq!(sliced.data[0], 2.0);
+        assert_eq!(sliced.data[1], 3.0);
+        assert_eq!(sliced.data[2], 4.0);
+    }
+
+    #[test]
+    fn test_slice_2d() {
+        let t = Tensor::from_2d(&[&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0], &[7.0, 8.0, 9.0]], Dtype::F32);
+        let sliced = t.slice(&[0..2, 1..3]);
+        assert_eq!(sliced.shape(), vec![2, 2]);
+        assert_eq!(sliced.data[[0, 0]], 2.0);
+        assert_eq!(sliced.data[[0, 1]], 3.0);
+        assert_eq!(sliced.data[[1, 0]], 5.0);
+        assert_eq!(sliced.data[[1, 1]], 6.0);
+    }
+
+    #[test]
+    fn test_slice_3d() {
+        // 创建一个简单的 3D 张量：[2, 2, 3]
+        // 使用顺序数字便于验证
+        let data: Vec<f32> = (0..12).map(|x| x as f32).collect();
+        let t = Tensor {
+            data: ArrayD::from_shape_vec(vec![2, 2, 3], data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+
+        // 打印原始张量形状
+        println!("Original shape: {:?}", t.shape());
+        println!("Original data: {:?}", t.data.as_slice().unwrap());
+
+        // 切片 [1..2, 0..2, 1..3]
+        let sliced = t.slice(&[1..2, 0..2, 1..3]);
+        println!("Sliced shape: {:?}", sliced.shape());
+        println!("Sliced data: {:?}", sliced.data.as_slice().unwrap());
+
+        assert_eq!(sliced.shape(), vec![1, 2, 2]);
+        // 验证切片结果 - 手动计算索引
+        // 原张量 [1, :, 1:] 对应第二层的第 1-2 列
+        assert_eq!(sliced.data[[0, 0, 0]], 7.0); // [1, 0, 1]
+        assert_eq!(sliced.data[[0, 0, 1]], 8.0); // [1, 0, 2]
+        assert_eq!(sliced.data[[0, 1, 0]], 10.0); // [1, 1, 1]
+        assert_eq!(sliced.data[[0, 1, 1]], 11.0); // [1, 1, 2]
+    }
+
+    #[test]
+    fn test_slice_4d() {
+        // 创建一个简单的 4D 张量：[2, 2, 2, 2]
+        let data: Vec<f32> = (0..16).map(|x| x as f32).collect();
+        let t = Tensor {
+            data: ArrayD::from_shape_vec(vec![2, 2, 2, 2], data).unwrap(),
+            dtype: Dtype::F32,
+            requires_grad: false,
+            grad: None,
+            parents: vec![],
+            is_leaf: false,
+        };
+
+        println!("4D Original shape: {:?}", t.shape());
+        println!("4D Original data: {:?}", t.data.as_slice().unwrap());
+
+        // 切片 [0..1, 1..2, 0..2, 0..1]
+        let sliced = t.slice(&[0..1, 1..2, 0..2, 0..1]);
+        println!("4D Sliced shape: {:?}", sliced.shape());
+        println!("4D Sliced data: {:?}", sliced.data.as_slice().unwrap());
+
+        assert_eq!(sliced.shape(), vec![1, 1, 2, 1]);
+        // 验证结果
+        assert_eq!(sliced.data[[0, 0, 0, 0]], 4.0); // [0, 1, 0, 0]
+        assert_eq!(sliced.data[[0, 0, 1, 0]], 6.0); // [0, 1, 1, 0]
     }
 }
