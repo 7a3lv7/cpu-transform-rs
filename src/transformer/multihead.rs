@@ -138,6 +138,35 @@ impl MultiHeadAttention {
         Self::new_gqa(embed_dim, num_heads, 1)
     }
 
+    /// 从已有参数创建 MultiHeadAttention
+    ///
+    /// # 参数
+    /// * `wq` - Query 投影层
+    /// * `wk` - Key 投影层
+    /// * `wv` - Value 投影层
+    /// * `wo` - 输出投影层
+    /// * `num_heads` - Query 的头数
+    /// * `kv_heads` - Key/Value 的头数（用于 GQA/MQA）
+    pub fn from_params(wq: Linear, wk: Linear, wv: Linear, wo: Linear, num_heads: usize, kv_heads: usize) -> Self {
+        let embed_dim = wq.in_features;
+        let head_dim = embed_dim / num_heads;
+
+        Self {
+            config: MultiHeadConfig {
+                embed_dim,
+                num_heads,
+                head_dim,
+                qkv_bias: wq.bias.is_some(),
+            },
+            wq,
+            wk,
+            wv,
+            wo,
+            kv_heads,
+            cache: None,
+        }
+    }
+
     /// 清除缓存
     pub fn clear_cache(&mut self) {
         self.cache = None;

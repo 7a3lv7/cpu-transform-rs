@@ -294,6 +294,46 @@ impl DecoderOnlyLayer {
         }
     }
 
+    /// 从已有参数创建 Decoder-Only 层
+    ///
+    /// # 参数
+    /// * `attention` - Multi-Head Attention 层
+    /// * `norm1` - 第一个归一化层
+    /// * `norm2` - 第二个归一化层
+    /// * `ffn_up` - FFN 上行投影
+    /// * `ffn_down` - FFN 下行投影
+    /// * `ffn_gate` - FFN gate 投影（SwiGLU 用，可选）
+    pub fn from_params(
+        attention: MultiHeadAttention,
+        norm1: RMSNorm,
+        norm2: RMSNorm,
+        ffn_up: Linear,
+        ffn_down: Linear,
+        ffn_gate: Option<Linear>,
+    ) -> Self {
+        let embed_dim = ffn_up.in_features;
+        let ffn_dim = ffn_up.out_features;
+
+        Self {
+            config: DecoderConfig {
+                embed_dim,
+                num_heads: attention.config.num_heads,
+                ffn_dim,
+                dropout: 0.0,
+                norm_eps: norm1.eps,
+                use_rmsnorm: true,
+                use_swigl: ffn_gate.is_some(),
+            },
+            attention,
+            norm1,
+            norm2,
+            ffn_up,
+            ffn_down,
+            ffn_gate,
+            cache: DecoderOnlyLayerCache::new(),
+        }
+    }
+
     /// 前向传播（仅 self-attention）
     pub fn forward(&self, x: &Tensor, causal_mask: Option<&Tensor>) -> Tensor {
         // Self-Attention + 残差

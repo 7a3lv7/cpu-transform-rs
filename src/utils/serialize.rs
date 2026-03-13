@@ -3,8 +3,8 @@
 //! 支持将模型参数保存到文件和从文件加载
 
 use crate::tensor::{Dtype, Tensor};
-use crate::transformer::{TransformerModel, TransformerConfig};
-use crate::nn::{Linear, Embedding};
+use crate::transformer::{TransformerModel, TransformerConfig, MultiHeadAttention, DecoderOnlyLayer, DecoderOnlyStack};
+use crate::nn::{Linear, Embedding, RMSNorm};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -34,7 +34,7 @@ impl std::fmt::Display for SerializeError {
 }
 
 /// 文件格式版本
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 /// 魔法数用于文件标识
 const MAGIC_NUMBER: u32 = 0x52544D4F; // "RTMO" (Rust Transformer MOdel)
@@ -200,6 +200,159 @@ impl Serializable for Embedding {
     }
 }
 
+/// RMSNorm 序列化
+impl Serializable for RMSNorm {
+    fn save_to<W: Write>(&self, writer: &mut W) -> Result<(), SerializeError> {
+        // 写入 normalized_shape 和 eps
+        writer.write_all(&(self.normalized_shape as u32).to_le_bytes())?;
+        writer.write_all(&self.eps.to_le_bytes())?;
+
+        // 保存 weight tensor
+        self.weight.save_to(writer)?;
+
+        Ok(())
+    }
+
+    fn load_from<R: Read>(reader: &mut R) -> Result<Self, SerializeError> {
+        // 读取 normalized_shape 和 eps
+        let mut buf = [0u8; 4];
+        reader.read_exact(&mut buf)?;
+        let _normalized_shape = u32::from_le_bytes(buf) as usize;
+
+        let mut eps_buf = [0u8; 4];
+        reader.read_exact(&mut eps_buf)?;
+        let eps = f32::from_le_bytes(eps_buf);
+
+        // 加载 weight tensor
+        let weight = Tensor::load_from(reader)?;
+
+        Ok(RMSNorm::from_params(weight, eps))
+    }
+}
+
+/// MultiHeadAttention 序列化
+impl Serializable for MultiHeadAttention {
+    fn save_to<W: Write>(&self, writer: &mut W) -> Result<(), SerializeError> {
+        // 写入 num_heads 和 kv_heads
+        writer.write_all(&(self.config.num_heads as u32).to_le_bytes())?;
+        writer.write_all(&(self.kv_heads as u32).to_le_bytes())?;
+
+        // 保存四个 Linear 层
+        self.wq.save_to(writer)?;
+        self.wk.save_to(writer)?;
+        self.wv.save_to(writer)?;
+        self.wo.save_to(writer)?;
+
+        Ok(())
+    }
+
+    fn load_from<R: Read>(reader: &mut R) -> Result<Self, SerializeError> {
+        // 读取 num_heads 和 kv_heads
+        let mut buf = [0u8; 4];
+        reader.read_exact(&mut buf)?;
+        let num_heads = u32::from_le_bytes(buf) as usize;
+
+        reader.read_exact(&mut buf)?;
+        let kv_heads = u32::from_le_bytes(buf) as usize;
+
+        // 加载四个 Linear 层
+        let wq = Linear::load_from(reader)?;
+        let wk = Linear::load_from(reader)?;
+        let wv = Linear::load_from(reader)?;
+        let wo = Linear::load_from(reader)?;
+
+        Ok(MultiHeadAttention::from_params(wq, wk, wv, wo, num_heads, kv_heads))
+    }
+}
+
+/// DecoderOnlyLayer 序列化
+impl Serializable for DecoderOnlyLayer {
+    fn save_to<W: Write>(&self, writer: &mut W) -> Result<(), SerializeError> {
+        // 保存 attention
+        self.attention.save_to(writer)?;
+
+        // 保存 norm1 和 norm2
+        self.norm1.save_to(writer)?;
+        self.norm2.save_to(writer)?;
+
+        // 保存 FFN 层
+        self.ffn_up.save_to(writer)?;
+        self.ffn_down.save_to(writer)?;
+
+        // 保存 ffn_gate（可选）
+        if let Some(ref gate) = self.ffn_gate {
+            writer.write_all(&1u32.to_le_bytes())?;
+            gate.save_to(writer)?;
+        } else {
+            writer.write_all(&0u32.to_le_bytes())?;
+        }
+
+        Ok(())
+    }
+
+    fn load_from<R: Read>(reader: &mut R) -> Result<Self, SerializeError> {
+        // 加载 attention
+        let attention = MultiHeadAttention::load_from(reader)?;
+
+        // 加载 norm1 和 norm2
+        let norm1 = RMSNorm::load_from(reader)?;
+        let norm2 = RMSNorm::load_from(reader)?;
+
+        // 加载 FFN 层
+        let ffn_up = Linear::load_from(reader)?;
+        let ffn_down = Linear::load_from(reader)?;
+
+        // 加载 ffn_gate（可选）
+        let mut flag = [0u8; 4];
+        reader.read_exact(&mut flag)?;
+        let ffn_gate = if u32::from_le_bytes(flag) == 1 {
+            Some(Linear::load_from(reader)?)
+        } else {
+            None
+        };
+
+        Ok(DecoderOnlyLayer::from_params(
+            attention, norm1, norm2, ffn_up, ffn_down, ffn_gate,
+        ))
+    }
+}
+
+/// DecoderOnlyStack 序列化
+impl Serializable for DecoderOnlyStack {
+    fn save_to<W: Write>(&self, writer: &mut W) -> Result<(), SerializeError> {
+        // 写入层数
+        writer.write_all(&(self.layers.len() as u32).to_le_bytes())?;
+
+        // 保存每一层
+        for layer in &self.layers {
+            layer.save_to(writer)?;
+        }
+
+        // 保存 final norm
+        self.norm.save_to(writer)?;
+
+        Ok(())
+    }
+
+    fn load_from<R: Read>(reader: &mut R) -> Result<Self, SerializeError> {
+        // 读取层数
+        let mut buf = [0u8; 4];
+        reader.read_exact(&mut buf)?;
+        let num_layers = u32::from_le_bytes(buf) as usize;
+
+        // 加载每一层
+        let mut layers = Vec::with_capacity(num_layers);
+        for _ in 0..num_layers {
+            layers.push(DecoderOnlyLayer::load_from(reader)?);
+        }
+
+        // 加载 final norm
+        let norm = RMSNorm::load_from(reader)?;
+
+        Ok(DecoderOnlyStack { layers, norm })
+    }
+}
+
 /// TransformerModel 序列化
 impl TransformerModel {
     /// 保存模型到文件
@@ -233,10 +386,10 @@ impl TransformerModel {
             writer.write_all(&0u32.to_le_bytes())?;
         }
 
-        // 保存 decoder_only 层数（简化：仅保存层数，不保存具体参数）
+        // 保存 decoder_only 层
         if let Some(ref decoder_only) = self.decoder_only {
             writer.write_all(&1u32.to_le_bytes())?;
-            writer.write_all(&(decoder_only.layers.len() as u32).to_le_bytes())?;
+            decoder_only.save_to(writer)?;
         } else {
             writer.write_all(&0u32.to_le_bytes())?;
         }
@@ -351,11 +504,10 @@ impl TransformerModel {
             }
         }
 
-        // 跳过 decoder_only 层加载（简化处理）
+        // 加载 decoder_only 层
         reader.read_exact(&mut emb_flag)?;
         if u32::from_le_bytes(emb_flag) == 1 {
-            let mut num_layers = [0u8; 4];
-            reader.read_exact(&mut num_layers)?;
+            model.decoder_only = Some(DecoderOnlyStack::load_from(reader)?);
         }
 
         // 加载输出投影层
@@ -430,7 +582,7 @@ impl TransformerModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transformer::TransformerConfig;
+    use crate::transformer::{TransformerConfig, DecoderConfig};
 
     #[test]
     fn test_tensor_serialization() {
@@ -464,6 +616,90 @@ mod tests {
     }
 
     #[test]
+    fn test_rmsnorm_serialization() {
+        let rms = RMSNorm::new(64, 1e-5);
+
+        let mut buffer = Vec::new();
+        rms.save_to(&mut buffer).unwrap();
+
+        let loaded = RMSNorm::load_from(&mut buffer.as_slice()).unwrap();
+
+        assert_eq!(rms.normalized_shape, loaded.normalized_shape);
+        assert_eq!(rms.eps, loaded.eps);
+        assert_eq!(rms.weight.shape(), loaded.weight.shape());
+    }
+
+    #[test]
+    fn test_multihead_attention_serialization() {
+        let mha = MultiHeadAttention::new(128, 4);
+
+        let mut buffer = Vec::new();
+        mha.save_to(&mut buffer).unwrap();
+
+        let loaded = MultiHeadAttention::load_from(&mut buffer.as_slice()).unwrap();
+
+        assert_eq!(mha.config.embed_dim, loaded.config.embed_dim);
+        assert_eq!(mha.config.num_heads, loaded.config.num_heads);
+        assert_eq!(mha.kv_heads, loaded.kv_heads);
+    }
+
+    #[test]
+    fn test_multihead_attention_gqa_serialization() {
+        let mha = MultiHeadAttention::new_gqa(128, 8, 2);
+
+        let mut buffer = Vec::new();
+        mha.save_to(&mut buffer).unwrap();
+
+        let loaded = MultiHeadAttention::load_from(&mut buffer.as_slice()).unwrap();
+
+        assert_eq!(mha.kv_heads, loaded.kv_heads);
+        assert_eq!(mha.kv_heads, 2);
+    }
+
+    #[test]
+    fn test_decoder_only_layer_serialization() {
+        let config = DecoderConfig::new(128, 4);
+        let layer = DecoderOnlyLayer::new(config);
+
+        let mut buffer = Vec::new();
+        layer.save_to(&mut buffer).unwrap();
+
+        let loaded = DecoderOnlyLayer::load_from(&mut buffer.as_slice()).unwrap();
+
+        assert_eq!(layer.config.embed_dim, loaded.config.embed_dim);
+        assert_eq!(layer.config.num_heads, loaded.config.num_heads);
+        assert_eq!(layer.ffn_gate.is_some(), loaded.ffn_gate.is_some());
+    }
+
+    #[test]
+    fn test_decoder_only_layer_swiglu_serialization() {
+        let mut config = DecoderConfig::new(128, 4);
+        config.use_swigl = true;
+        let layer = DecoderOnlyLayer::new(config);
+
+        let mut buffer = Vec::new();
+        layer.save_to(&mut buffer).unwrap();
+
+        let loaded = DecoderOnlyLayer::load_from(&mut buffer.as_slice()).unwrap();
+
+        assert!(loaded.ffn_gate.is_some());
+    }
+
+    #[test]
+    fn test_decoder_only_stack_serialization() {
+        let config = DecoderConfig::new(128, 4);
+        let stack = DecoderOnlyStack::new(3, config);
+
+        let mut buffer = Vec::new();
+        stack.save_to(&mut buffer).unwrap();
+
+        let loaded = DecoderOnlyStack::load_from(&mut buffer.as_slice()).unwrap();
+
+        assert_eq!(stack.layers.len(), loaded.layers.len());
+        assert_eq!(stack.norm.normalized_shape, loaded.norm.normalized_shape);
+    }
+
+    #[test]
     fn test_model_save_load() {
         let config = TransformerConfig::decoder_only(100, 64, 4)
             .with_layers(0, 2);
@@ -477,6 +713,70 @@ mod tests {
         assert_eq!(model.config.vocab_size, loaded.config.vocab_size);
         assert_eq!(model.config.embed_dim, loaded.config.embed_dim);
         assert_eq!(model.num_parameters(), loaded.num_parameters());
+
+        // 清理临时文件
+        std::fs::remove_file(temp_path).ok();
+    }
+
+    #[test]
+    fn test_model_save_load_weights_consistency() {
+        let config = TransformerConfig::decoder_only(100, 64, 4)
+            .with_layers(0, 2);
+        let model = TransformerModel::new(config);
+
+        let temp_path = "/tmp/test_transformer_model_weights.bin";
+        model.save(temp_path).unwrap();
+
+        let loaded = TransformerModel::load(temp_path).unwrap();
+
+        // 验证 decoder_only 层存在
+        assert!(loaded.decoder_only.is_some());
+        let original_decoder = model.decoder_only.as_ref().unwrap();
+        let loaded_decoder = loaded.decoder_only.as_ref().unwrap();
+
+        // 验证层数一致
+        assert_eq!(original_decoder.layers.len(), loaded_decoder.layers.len());
+
+        // 验证每层的参数数量一致
+        for (orig_layer, load_layer) in original_decoder.layers.iter().zip(loaded_decoder.layers.iter()) {
+            // 验证 attention 层参数形状
+            assert_eq!(orig_layer.attention.wq.weight.shape(), load_layer.attention.wq.weight.shape());
+            assert_eq!(orig_layer.attention.wk.weight.shape(), load_layer.attention.wk.weight.shape());
+            assert_eq!(orig_layer.attention.wv.weight.shape(), load_layer.attention.wv.weight.shape());
+            assert_eq!(orig_layer.attention.wo.weight.shape(), load_layer.attention.wo.weight.shape());
+
+            // 验证 norm 层参数形状
+            assert_eq!(orig_layer.norm1.weight.shape(), load_layer.norm1.weight.shape());
+            assert_eq!(orig_layer.norm2.weight.shape(), load_layer.norm2.weight.shape());
+
+            // 验证 FFN 层参数形状
+            assert_eq!(orig_layer.ffn_up.weight.shape(), load_layer.ffn_up.weight.shape());
+            assert_eq!(orig_layer.ffn_down.weight.shape(), load_layer.ffn_down.weight.shape());
+        }
+
+        // 清理临时文件
+        std::fs::remove_file(temp_path).ok();
+    }
+
+    #[test]
+    fn test_model_forward_after_load() {
+        let config = TransformerConfig::decoder_only(100, 64, 4)
+            .with_layers(0, 2);
+        let model = TransformerModel::new(config);
+
+        // 保存模型
+        let temp_path = "/tmp/test_transformer_model_forward.bin";
+        model.save(temp_path).unwrap();
+
+        // 加载模型
+        let loaded = TransformerModel::load(temp_path).unwrap();
+
+        // 创建输入（token IDs，形状为 [batch, seq_len]）
+        let input_ids = Tensor::zeros(vec![1, 10], Dtype::F32);
+
+        // 验证前向传播可以正常运行（Decoder-Only 模式）
+        let output = loaded.forward(&input_ids, None, None);
+        assert_eq!(output.shape(), vec![1, 10, 100]);
 
         // 清理临时文件
         std::fs::remove_file(temp_path).ok();

@@ -11,7 +11,7 @@ mod variants;
 pub use attention::SelfAttention;
 pub use multihead::{MultiHeadAttention, MultiHeadConfig};
 pub use encoder::{EncoderLayer, EncoderStack};
-pub use decoder::{DecoderLayer, DecoderStack};
+pub use decoder::{DecoderLayer, DecoderStack, DecoderOnlyLayer, DecoderOnlyStack, DecoderConfig};
 pub use model::{TransformerModel, TransformerConfig, ModelType};
 pub use advanced_attention::{
     FlashAttention, FlashAttentionConfig,
